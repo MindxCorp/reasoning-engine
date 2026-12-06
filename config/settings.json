@@ -1,0 +1,25 @@
+{
+    "llm": {
+      "provider": "openai",
+      "model": "gpt-4",
+      "temperature": 0.2,
+      "max_tokens": 1024
+    },
+    "paths": {
+      "log_file": "logs/cycle_log.jsonl",
+      "error_log": "logs/errors.log",
+      "memory_file": "memory/task_buffers.json",
+      "dataset_file": "datasets/reasoning_dataset.jsonl"
+    },
+    "task_generation": {
+      "default_reasoning_types": ["deduction", "abduction", "induction"],
+      "default_domain": "math",
+      "max_examples_per_induction": 3
+    },
+    "sandbox": {
+      "timeout_seconds": 2.0,
+      "block_modules": ["os", "sys", "shutil", "subprocess"],
+      "allowed_builtins": ["abs", "all", "any", "bool", "dict", "float", "int", "len", "list", "max", "min", "range", "str", "sum"]
+    }
+  }
+  

@@ -1,0 +1,447 @@
+# web/server.py
+"""
+Cognitive Reasoning Engine - Live Mission Control Server.
+FastAPI + Uvicorn server providing:
+1. Real-time control of the loop (Start, Stop, Step, Reset).
+2. Live streaming of agent dialogue and reasoning traces.
+3. Live goals, scorecards, and model evolution metrics.
+4. Real-time adjustable parameters (interval, complexity, retries, domains, solver mode).
+5. Static web UI serving.
+"""
+
+import sys
+import os
+import json
+import time
+import threading
+from pathlib import Path
+from typing import Dict, Any, List, Optional
+
+# Ensure workspace root is on sys.path
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from fastapi import FastAPI, BackgroundTasks, Body
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+import uvicorn
+
+from db.connect import get_connection
+from utils.state_tracker import get_current_state, update_state
+from cycle_manager import run_next_agent
+from evolution.model_evolver import load_manifest, check_and_evolve_generation
+from memory.evolutionary_memory import MEMORY_FILE
+from tasks.tasks import get_task_by_id
+from llm.mind_interface import get_llm_config, set_llm_config, fetch_ollama_models
+
+app = FastAPI(title="Cognitive Reasoning Engine Dashboard")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Global loop controller state
+class LoopController:
+    def __init__(self):
+        self.is_running = False
+        self.interval = 2.0  # seconds between agent steps
+        self.step_requested = False
+        self.thread: Optional[threading.Thread] = None
+        self.lock = threading.Lock()
+        self.step_count = 0
+        self.last_step_time = None
+        self.params = {
+            "interval": 2.0,
+            "max_retries": 3,
+            "min_complexity": 1,
+            "max_complexity": 5,
+            "solver_mode": os.getenv("SOLVER_MODE", "simulated"),  # 'simulated' or 'api'
+            "distillation_threshold": 3,
+            "active_domains": ["computer_science", "physics", "math", "ethics", "logic"],
+        }
+
+    def start(self):
+        with self.lock:
+            if not self.is_running:
+                self.is_running = True
+                if self.thread is None or not self.thread.is_alive():
+                    self.thread = threading.Thread(target=self._loop_worker, daemon=True)
+                    self.thread.start()
+        print("[DashboardServer] ▶️ Reasoning loop STARTED.")
+
+    def stop(self):
+        with self.lock:
+            self.is_running = False
+        print("[DashboardServer] ⏸️ Reasoning loop PAUSED.")
+
+    def step(self):
+        with self.lock:
+            self.step_requested = True
+            if self.thread is None or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self._loop_worker, daemon=True)
+                self.thread.start()
+        print("[DashboardServer] ⏭️ Single step requested.")
+
+    def update_params(self, new_params: Dict[str, Any]):
+        with self.lock:
+            for k, v in new_params.items():
+                if k in self.params:
+                    self.params[k] = v
+            if "interval" in new_params:
+                self.interval = float(new_params["interval"])
+            if "solver_mode" in new_params:
+                os.environ["SOLVER_MODE"] = str(new_params["solver_mode"])
+        print(f"[DashboardServer] ⚙️ Updated parameters: {self.params}")
+
+    def _loop_worker(self):
+        while True:
+            should_run = False
+            with self.lock:
+                if self.is_running:
+                    should_run = True
+                elif self.step_requested:
+                    should_run = True
+                    self.step_requested = False
+
+            if should_run:
+                try:
+                    run_next_agent()
+                    self.step_count += 1
+                    self.last_step_time = time.time()
+                except Exception as e:
+                    print(f"[DashboardServer] ❌ Error in loop worker step: {e}")
+
+                time.sleep(self.interval)
+            else:
+                time.sleep(0.2)
+
+controller = LoopController()
+
+
+# --- API Endpoints ---
+
+@app.get("/api/status")
+def get_full_status():
+    raw_state = get_current_state() or {}
+    manifest = load_manifest()
+
+    # Active task info
+    task_id = raw_state.get("current_task_id")
+    current_task = None
+    if task_id:
+        try:
+            current_task = get_task_by_id(task_id)
+        except Exception:
+            pass
+
+    # Trace count
+    conn = get_connection()
+    stats = {}
+    with conn.cursor(dictionary=True) as cur:
+        cur.execute("SELECT COUNT(*) AS total_attempts, SUM(passed) AS successful_attempts FROM student_attempts")
+        att_row = cur.fetchone() or {"total_attempts": 0, "successful_attempts": 0}
+        total_att = int(att_row.get("total_attempts") or 0)
+        succ_att = int(att_row.get("successful_attempts") or 0)
+        accuracy = (float(succ_att) / float(total_att) * 100.0) if total_att > 0 else 0.0
+
+        cur.execute("SELECT COUNT(*) AS total_staged FROM distillation_dataset WHERE test_result = 'pass'")
+        d_row = cur.fetchone() or {"total_staged": 0}
+        total_staged = int(d_row.get("total_staged") or 0)
+
+    stats = {
+        "total_attempts": total_att,
+        "successful_attempts": succ_att,
+        "accuracy": round(accuracy, 1),
+        "verified_traces": total_staged,
+    }
+
+    # Evolved exemplars count
+    exemplar_count = 0
+    if MEMORY_FILE.exists():
+        try:
+            with open(MEMORY_FILE, "r", encoding="utf-8") as f:
+                mem = json.load(f)
+                exemplar_count = sum(len(v) for v in mem.values())
+        except Exception:
+            pass
+    stats["evolved_exemplars"] = exemplar_count
+
+    return {
+        "loop": {
+            "is_running": controller.is_running,
+            "interval": controller.interval,
+            "step_count": controller.step_count,
+            "params": controller.params,
+        },
+        "system_state": raw_state,
+        "current_task": current_task,
+        "model_generation": {
+            "active": manifest.get("current_generation"),
+            "generation_number": manifest.get("generation_number", 0),
+            "history": manifest.get("history", [])
+        },
+        "llm": get_llm_config(),
+        "scorecard": stats
+    }
+
+
+@app.post("/api/loop/start")
+def start_loop():
+    controller.start()
+    return {"status": "started", "is_running": controller.is_running}
+
+
+@app.post("/api/loop/stop")
+def stop_loop():
+    controller.stop()
+    return {"status": "stopped", "is_running": controller.is_running}
+
+
+@app.post("/api/loop/step")
+def step_loop():
+    controller.step()
+    return {"status": "step_triggered"}
+
+
+@app.post("/api/loop/reset")
+def reset_loop():
+    import uuid
+    new_cycle_id = str(uuid.uuid4())
+    update_state(cycle_id=new_cycle_id, task_id=None, next_agent="teacher_agent", mode="idle")
+    return {"status": "reset", "new_cycle_id": new_cycle_id}
+
+
+@app.post("/api/metrics/reset")
+def reset_metrics():
+    """
+    Resets performance telemetry to a clean baseline:
+    - Backs up current student_attempts to student_attempts_dev_backup
+    - Wipes student_attempts, task_performance, reasoning_evolution, and task_queue
+    - Resets current cycle state
+    """
+    conn = get_connection()
+    with conn.cursor() as cur:
+        # Create backup of current dev attempts
+        try:
+            cur.execute("CREATE TABLE IF NOT EXISTS student_attempts_dev_backup LIKE student_attempts")
+            cur.execute("INSERT INTO student_attempts_dev_backup SELECT * FROM student_attempts")
+        except Exception:
+            try:
+                cur.execute("CREATE TABLE IF NOT EXISTS student_attempts_dev_backup AS SELECT * FROM student_attempts")
+                cur.execute("INSERT INTO student_attempts_dev_backup SELECT * FROM student_attempts")
+            except Exception:
+                pass
+
+        # Clear telemetry tables
+        cur.execute("DELETE FROM student_attempts")
+        try:
+            cur.execute("DELETE FROM task_performance")
+        except Exception:
+            pass
+        try:
+            cur.execute("DELETE FROM reasoning_evolution")
+        except Exception:
+            pass
+        try:
+            cur.execute("DELETE FROM task_queue")
+        except Exception:
+            pass
+
+        conn.commit()
+
+    import uuid
+    new_cycle_id = str(uuid.uuid4())
+    update_state(cycle_id=new_cycle_id, task_id=None, next_agent="teacher_agent", mode="idle")
+
+    return {
+        "status": "metrics_reset",
+        "message": "Performance metrics and attempts reset to clean baseline (backup saved to student_attempts_dev_backup).",
+        "new_cycle_id": new_cycle_id
+    }
+
+
+@app.post("/api/params")
+def update_parameters(payload: Dict[str, Any] = Body(...)):
+    controller.update_params(payload)
+    return {"status": "updated", "params": controller.params}
+
+
+# --- LLM Provider & Model Management Endpoints ---
+
+@app.get("/api/llm/config")
+def get_current_llm_config():
+    """Retrieve active LLM provider, model, and connectivity settings."""
+    return get_llm_config()
+
+
+@app.post("/api/llm/config")
+def update_llm_configuration(payload: Dict[str, Any] = Body(...)):
+    """Update active LLM provider, model, credentials, and persist to .env."""
+    persist = bool(payload.get("persist", True))
+    updated = set_llm_config(payload, persist_to_env=persist)
+    # Also sync controller solver_mode
+    controller.params["solver_mode"] = updated.get("provider", "simulated")
+    return {"status": "updated", "config": updated}
+
+
+@app.get("/api/llm/ollama/models")
+def get_ollama_models(base_url: Optional[str] = None):
+    """Probe local or remote Ollama server and list available models."""
+    return fetch_ollama_models(base_url)
+
+
+@app.get("/api/traces")
+def get_traces(limit: int = 50):
+    conn = get_connection()
+    with conn.cursor(dictionary=True) as cur:
+        cur.execute("""
+            SELECT id, cycle_id, agent_name, phase, message, created_at
+            FROM agent_trace_log
+            ORDER BY id DESC
+            LIMIT %s
+        """, (limit,))
+        rows = cur.fetchall() or []
+        # Return in chronological order
+        rows.reverse()
+        return rows
+
+
+@app.get("/api/tasks/recent")
+def get_recent_tasks(limit: int = 10):
+    conn = get_connection()
+    with conn.cursor(dictionary=True) as cur:
+        cur.execute("""
+            SELECT task_id, cycle_id, reasoning_type, reasoning_subtype, domain,
+                   input, expected_output, student_output, student_reasoning,
+                   status, retry_count, complexity_score, created_at
+            FROM task_queue
+            ORDER BY created_at DESC
+            LIMIT %s
+        """, (limit,))
+        return cur.fetchall() or []
+
+
+@app.get("/api/performance")
+def get_performance_breakdown():
+    conn = get_connection()
+    with conn.cursor(dictionary=True) as cur:
+        # By reasoning type
+        cur.execute("""
+            SELECT reasoning_type,
+                   COUNT(*) AS total,
+                   SUM(passed) AS correct,
+                   ROUND(SUM(passed) * 100.0 / COUNT(*), 1) AS accuracy
+            FROM student_attempts
+            WHERE reasoning_type IS NOT NULL
+            GROUP BY reasoning_type
+            ORDER BY total DESC
+        """)
+        by_type = cur.fetchall() or []
+
+        # By domain
+        cur.execute("""
+            SELECT domain,
+                   COUNT(*) AS total,
+                   SUM(passed) AS correct,
+                   ROUND(SUM(passed) * 100.0 / COUNT(*), 1) AS accuracy
+            FROM student_attempts
+            WHERE domain IS NOT NULL
+            GROUP BY domain
+            ORDER BY total DESC
+        """)
+        by_domain = cur.fetchall() or []
+
+        for r in by_type:
+            r["correct"] = int(r.get("correct") or 0)
+            r["accuracy"] = float(r.get("accuracy") or 0.0)
+
+        for r in by_domain:
+            r["correct"] = int(r.get("correct") or 0)
+            r["accuracy"] = float(r.get("accuracy") or 0.0)
+
+        # Active tools
+        cur.execute("SELECT name, description, active FROM tool_registry ORDER BY name")
+        tools = cur.fetchall() or []
+
+        return {
+            "by_reasoning_type": by_type,
+            "by_domain": by_domain,
+            "tools": tools
+        }
+
+
+# --- Cognitive Chat Reasoning Endpoints ---
+from llm.chat_solver import solve_inquiry, MODALITIES
+
+@app.get("/chat")
+def serve_chat_page():
+    return FileResponse(WEB_DIR / "chat.html")
+
+@app.get("/api/chat/modalities")
+def get_chat_modalities():
+    return {"modalities": MODALITIES}
+
+@app.post("/api/chat/solve")
+def solve_chat_problem(payload: Dict[str, Any] = Body(...)):
+    question = payload.get("question", "").strip()
+    reasoning_type = payload.get("reasoning_type", "auto")
+    domain = payload.get("domain", "general")
+    model = payload.get("model", "mind-reasoner:latest")
+
+    if not question:
+        return JSONResponse(status_code=400, content={"error": "Question cannot be empty."})
+
+    result = solve_inquiry(
+        question=question,
+        reasoning_type=reasoning_type,
+        domain=domain,
+        model=model
+    )
+    return result
+
+
+# --- Static UI Mount ---
+WEB_DIR = Path(__file__).resolve().parent
+
+@app.get("/")
+def serve_index():
+    return FileResponse(WEB_DIR / "index.html")
+
+app.mount("/", StaticFiles(directory=str(WEB_DIR)), name="static")
+
+
+def kill_port_occupant(port: int = 3080):
+    """If port is already in use by another process on Windows, terminate it to prevent Errno 10048."""
+    import subprocess
+    try:
+        output = subprocess.check_output(f"netstat -ano", shell=True, text=True, stderr=subprocess.DEVNULL)
+        current_pid = os.getpid()
+        for line in output.strip().splitlines():
+            parts = line.strip().split()
+            # Expecting format: TCP 127.0.0.1:3080 0.0.0.0:0 LISTENING <PID>
+            if len(parts) >= 5 and f":{port}" in parts[1] and "LISTENING" in parts[3].upper():
+                try:
+                    pid = int(parts[-1])
+                    if pid != current_pid and pid > 0:
+                        subprocess.run(f"taskkill /F /PID {pid}", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        time.sleep(0.5)
+                except ValueError:
+                    continue
+    except Exception:
+        pass
+
+
+def start_server(host="127.0.0.1", port=3080):
+    kill_port_occupant(port)
+    print(f"🚀 Starting Cognitive Dashboard on http://{host}:{port}")
+    uvicorn.run(app, host=host, port=port, log_level="warning")
+
+
+if __name__ == "__main__":
+    start_server()

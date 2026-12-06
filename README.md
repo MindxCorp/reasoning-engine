@@ -1,0 +1,304 @@
+# 🧠 Cognitive Reasoning Engine
+
+> *A recursive, self-evolving neuro-symbolic cognitive architecture that synthesizes its own curriculum, verifies formal logical derivations, governs difficulty homeostatically, and distills verified reasoning chains into local LLMs.*
+
+Created by **David Grooms** ([MindxCorp](https://github.com/MindxCorp)) · [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](./LICENSE)
+
+---
+
+## I. Core Philosophy: The Engine as a Evolving Cognitive System
+
+Rather than treating an LLM as a static text predictor, the **Cognitive Reasoning Engine** runs a closed, continuous cognitive feedback loop that grows a structured reasoning *"Mind"* by:
+
+1. **Synthesizing its own curriculum** across 12 formal reasoning modalities and multiple knowledge domains.
+2. **Enforcing formal Chain-of-Thought (CoT)** derivations (`[FORMAL REASONING: <TYPE>]`) tailored to the specific logic framework required by each inquiry.
+3. **Verifying proofs deterministically** (via SymPy SAT validity checks, sandboxed triplet execution, and an LLM-as-a-Judge fallback) with multi-attempt self-correction.
+4. **Governing difficulty cybernetically** through an automatic **85% Homeostat Governor** that escalates complexity when mastery exceeds 90% and scaffolds when accuracy drops below 80%.
+5. **Recursively distilling knowledge** into an active in-context exemplar memory bank, SFT/DPO fine-tuning datasets, LoRA training scripts, and a local Ollama reasoning model (**`mind-reasoner`**).
+
+---
+
+## II. Cognitive Agent Architecture
+
+The engine is driven by a **6-agent primary cognitive pipeline** orchestrated by `cycle_manager.py`, supported by **4 specialized auxiliary agents**.
+
+```mermaid
+flowchart LR
+    T["🧑‍🏫 Teacher Agent<br/>Curriculum & Synthesis"] --> S["👨‍🎓 Student Agent<br/>Formal CoT Derivation"]
+    S --> V["🧪 Tester Agent<br/>SAT / Triplet / Judge"]
+    V -- "Fail (Retry < 3)<br/>Targeted Hint" --> S
+    V -- "Pass or Retry Limit" --> R["🪞 Reflective Agent<br/>Complexity & Tool Audit"]
+    R --> P["🧭 Planner Agent<br/>85% Homeostat Governor"]
+    P --> PR["🏛️ Principal Agent<br/>Safety Ceilings & Evolution"]
+    PR -- "Next Cycle" --> T
+```
+
+### Primary 6-Agent Cognitive Loop
+
+| Agent | Module | Role & Responsibilities |
+| :--- | :--- | :--- |
+| **Teacher Agent** | `agents/teacher_agent.py` + `agents/curriculum_selector.py` | Selects the next `(reasoning_type, domain)` focus using `select_curriculum_focus()` (prioritizing struggling `<80%` modalities for scaffolding and mastering `>90%` modalities for escalation). Generates domain-grounded tasks across 12 modalities from `tasks/curriculum_banks.py` and `tasks/logic_rules.py`, dynamically injecting multi-hop chains, secondary constraints, and distractor premises at complexity `>= 4`. |
+| **Student Agent** | `agents/student_agent.py` | Prepares task context by injecting synthetic examples (`utils/example_injector.py`), evolved high-complexity in-context exemplars (`memory/evolutionary_memory.py`), and targeted retry hints (`utils/get_last_hint.py`). Queries the configured LLM via `llm/mind_interface.py` using method-specific formal CoT prompts (`llm/llm_utils.py`) and logs structured derivations and attempts. |
+| **Tester Agent** | `agents/tester_agent.py` | Evaluates the student's output and reasoning path using deterministic verifiers (`utils/test_logic.py`, SymPy SAT `tools/symbolic_verifier.py`, sandboxed `executor/triplet_executor.py`) with an LLM-as-a-Judge semantic fallback (`llm/reasoning_judge.py`). On failure, generates diagnostic hints, logs evaluation reflections, and routes back to `student_agent` for up to 3 self-correction retries—generating contrastive recovery traces. |
+| **Reflective Agent** | `agents/reflective_agent.py` | Audits recent tool test logs (`logs/tool_tests`), automatically disables unreliable tools (`<50%` success), detects sharp accuracy drop-offs (`>25%`) across complexity tiers (`analyze_complexity_trends`), writes structured records to `reflection_log`, and reinforces or deactivates reasoning types based on longitudinal empirical accuracy (`reflective_evolution`). |
+| **Planner Agent** | `agents/planner_agent.py` | Executes the **Cybernetic 85% Homeostat Governor** (`run_85_percent_homeostat`), dynamically calibrating `curriculum_targets` and `complexity_targets` per `(reasoning_type, domain)` to maintain the optimal ~85% learning gradient. Also detects recent failure/success clusters and queues mutation evaluation or tool maintenance tasks in `agent_tasks`. |
+| **Principal Agent** | `agents/principal_agent.py` | Enforces executive safety ceilings by lowering `max_cx` in `complexity_targets` when `reflective_agent` flags accuracy cliffs (`lower_max_complexity`), logging decisions to `principal_decisions`. At cycle completion (`cycle_manager.py`), invokes `evolution/model_evolver.py` to stage distillation traces, rebuild in-context memory, export JSONL datasets, and promote model generations (`Mind-Gen-0` → `Mind-Gen-N`). |
+
+### Auxiliary & Specialized Agents
+
+| Agent | Module | Role & Responsibilities |
+| :--- | :--- | :--- |
+| **Curriculum Selector** | `agents/curriculum_selector.py` | Queries empirical `student_attempts` accuracy to steer the Teacher Agent toward Frustration Zone (`<80%`) remediation or Comfort Zone (`>90%`) complexity escalation. |
+| **Meta Agent** | `agents/meta_agent.py` | Identifies underperforming reasoning types from `task_performance` and synthesizes mutated hybrid reasoning subtypes into `reasoning_types` and `reasoning_evolution`. |
+| **Assistant Agent** | `agents/assistant_agent.py` | Autonomous tool-engineering agent that consumes pending `agent_tasks` (created by `planner_agent`) to generate or repair Python tool modules under `tools/`. |
+| **Tool Tester Agent** | `agents/tool_tester_agent.py` | Runs automated regression and health checks across active tools in `tool_registry` and writes timestamped JSON results to `logs/tool_tests` for the Reflective Agent. |
+| **Question Builder Agent** | `agents/question_builder_agent.py` | Template-driven semantic task builder that injects domain-specific concepts into structured reasoning templates. |
+
+---
+
+## III. Supported Reasoning Modalities (12 Frameworks)
+
+Every task and interactive chat inquiry is structured around a formal derivation template (`[FORMAL REASONING: <TYPE>]`):
+
+| Modality | Formal Method & Verification Focus |
+| :--- | :--- |
+| **`symbolic_logic`** | Propositional/predicate formalization (`P -> Q`), Modus Ponens/Tollens, fallacy detection, SymPy SAT UNSAT truth verification (`VALID` / `INVALID`). |
+| **`deduction`** | Major premise (universal law), minor premise (instantiation), formal inference rule, necessary conclusion. |
+| **`abduction`** | Unexplained observation, background constraints, competing hypotheses, Occam's razor parsimony selection. |
+| **`induction`** | Base sequence/empirical cases, recursive invariant extraction, universal generalization. |
+| **`causal_induction`** | Empirical observations, Mill's Methods (Agreement/Difference), causal mechanism vs. spurious correlation. |
+| **`counterfactual`** | Factual base (`X=x, Y=y`), causal graph (`X -> M -> Y`), Pearl's `do(X=x')` intervention, invariant background, alternate trajectory `Y'`. |
+| **`analogical`** | Base domain relation `R(A, B)`, target structure, relational isomorphism (`f: Base -> Target`), projected inference. |
+| **`contrastive`** | Fact `P` vs. Foil `Q`, shared baseline, differentiating causal factor (`Delta`), explanatory divergence. |
+| **`teleological`** | System telos (goal), structural mechanism, means-end analysis, functional purpose. |
+| **`teleo-abduction`** | Hybrid evolutionary/adaptive inference: environmental pressure, teleological constraint, candidate adaptations, optimal means-end selection. |
+| **`fuzzy_deduction`** | Soft evidence degrees, confidence-weighted rules, evidential aggregation, defuzzified conclusion. |
+| **`philosophical_deduction`** | Foundational ethical/philosophical axioms, conceptual boundaries, dialectical non-contradiction, verdict. |
+
+---
+
+## IV. Cybernetic 85% Homeostat Governor
+
+If accuracy sits at 100%, the engine produces zero failures to reflect upon and zero contrastive pairs (`fail → hint → pass`) for DPO/RLHF distillation. Inspired by cybernetic control theory and the *85% Rule for Optimal Learning*, `planner_agent.run_85_percent_homeostat()` continuously regulates difficulty per `(reasoning_type, domain)`:
+
+- **Comfort Zone (`Accuracy > 90%`)**: Escalates complexity (`C_max = min(10, C_max + 1)`), triggering multi-hop chains, constraints, and distractor premises in `tasks/curriculum_banks.py`.
+- **Optimal Flow Channel (`80% <= Accuracy <= 90%`)**: Maintains current difficulty band for maximum learning gradient and rich contrastive distillation pairs.
+- **Frustration Zone (`Accuracy < 80%`)**: Scaffolds by lowering `C_max = max(1, C_max - 1)` to stabilize foundational reasoning.
+
+---
+
+## V. Selectable Training AI LLM, Model Specialization & LoRA Considerations
+
+The engine decouples the **Student Solver LLM** (the model being trained/evaluated) from the **Training AI LLM** (which synthesizes fresh curriculum questions in `teacher_agent.py` and grades/coaches answers in `reasoning_judge.py`), plus an optional **Coding LLM** override for `assistant_agent.py`.
+
+### 1. Multi-Provider Support & Automatic Safe Fallback
+Configure providers either in `.env` or live from the Mission Control **🧠 LLM** modal:
+- **Local Ollama (Default):** `deepseek-r1:14b` (zero external cost, private, 24GB GPU friendly).
+- **OpenAI:** `gpt-4o`, `gpt-4o-mini`, `o3-mini`, `o1` (requires `OPENAI_API_KEY` in `.env`; automatically handles o-series parameter rules).
+- **Anthropic Claude:** `claude-3-7-sonnet-20250219`, `claude-3-5-sonnet-20241022`, `claude-3-5-haiku-20241022` (requires `ANTHROPIC_API_KEY` in `.env`).
+- **Custom OpenAI-Compatible:** DeepSeek API, Groq, OpenRouter, vLLM, LM Studio (`CUSTOM_BASE_URL`, `CUSTOM_MODEL`, `CUSTOM_API_KEY`).
+- **Fallback Guarantee:** If a cloud provider is selected without its credentials in `.env` (or is unreachable at runtime), the router in `llm/mind_interface.py` **automatically falls back to local Ollama `deepseek-r1:14b`**.
+
+### 2. Model Specialization Strategy (Reasoning vs. Tools vs. Coding)
+Different agents benefit from different model families:
+
+| Workload / Agent Role | Optimal Model Class | Recommended Models |
+| :--- | :--- | :--- |
+| **Student Solver (`student`) & Judge (`reasoning_judge`)** | **Reasoning LLMs** — deep multi-step deduction, fallacy checking, counterfactual do-calculus | Local: `deepseek-r1:14b`, `qwq:32b`; Cloud: `o3-mini`, `o1`, `claude-3-7-sonnet`, `deepseek-reasoner` |
+| **Teacher Question Synthesis (`teacher`)** | **Tools / Structured Instruction LLMs** — creative domain diversity with strict JSON schema adherence | Local: `deepseek-r1:14b`, `qwen2.5:14b`; Cloud: `gpt-4o`, `claude-3-5-sonnet` |
+| **Assistant Tool Engineer (`assistant`)** | **Coding LLMs** — clean Python syntax, SymPy/AST verifier maintenance | Local: `qwen2.5-coder:7b-instruct`, `codellama`; Cloud: `claude-3-7-sonnet`, `gpt-4o` |
+
+> Note: `symbolic_logic` tasks always remain mathematically grounded in `tasks/logic_rules.py` + SymPy SAT (`tools/symbolic_verifier.py`) so truth-table validity never hallucinates, even when `TRAINING_QUESTION_MODE=llm`.
+
+### 3. Recursive Model Evolution & 24GB GPU QLoRA Considerations
+At the end of each cognitive cycle, `evolution/model_evolver.py` runs:
+
+1. **Harvesting (`distillation_builder.py`)**: Stages verified attempts, hints, and reflections into `distillation_dataset`.
+2. **In-Context Memory (`memory/evolutionary_memory.py`)**: Indexes top-complexity verified proofs into `memory/evolutionary_exemplars.json`, dynamically feeding gold exemplars back into future Student prompts.
+3. **Dataset Export (`export_distillation_dataset.py`)**:
+   - `datasets/fine_tune_cot.jsonl` — Chat-formatted verified CoT traces tagged with `student_*` and `training_*` provenance metadata for SFT / QLoRA.
+   - `datasets/contrastive_distillation.jsonl` — Self-correction pairs (`initial_error → hint_received → corrected_reasoning`) for DPO / RLHF.
+   - `datasets/distillation_dataset.jsonl` — Full raw trace corpus.
+4. **24GB GPU QLoRA & Adapter Architecture (`evolution/train_lora.py`)**:
+   - **VRAM Budget (4-bit NF4 QLoRA):** Standard fp16 LoRA on a 14B model requires ~28 GB+ VRAM (OOM on 24GB cards). The generated `train_lora.py` uses **4-bit NF4 QLoRA + `bf16` compute + gradient checkpointing + `paged_adamw_8bit`**, fitting a 14B base model (`deepseek-ai/DeepSeek-R1-Distill-Qwen-14B`) comfortably inside **~14–16 GB VRAM**.
+   - **Target Modules & Rank by Profile (`LORA_PROFILE`):** Targets all attention + MLP linear layers (`q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj`). Uses `r=32, alpha=64, max_seq_length=2048` for `reasoning` and `coding` profiles (preserving long multi-hop proofs), and `r=16, alpha=32, max_seq_length=1536` for `tools` profiles.
+   - **Modular Adapters (Avoid Catastrophic Forgetting):** Train separate LoRA adapters per specialization (`checkpoints/reasoning/`, `checkpoints/tools/`, `checkpoints/coding/`) on the same base model and attach them cleanly via Ollama's `ADAPTER` directive in `evolution/Modelfile`.
+   - **Distillation Licensing Note:** When fine-tuning weights (LoRA) on synthetic outputs, review your cloud provider's Terms of Service if using commercial APIs as the Training AI; using local open-weight teachers (e.g., `deepseek-r1:14b`, `qwen2.5:14b`, `llama3.3`) avoids closed-API distillation restrictions.
+
+### Local Ollama Model (`mind-reasoner:latest`) for 24GB GPUs
+This repository ships with **no pre-baked dev datasets or model weights** so you start from a clean `Mind-Gen-0` baseline and grow your own datasets and models locally. To bootstrap the starter 14B Ollama profile on a 24GB GPU (~9.0 GB VRAM in Q4 quantization, leaving ~15 GB headroom for 32K context):
+
+```bash
+ollama pull deepseek-r1:14b
+ollama create mind-reasoner -f ./evolution/Modelfile.example
+```
+
+As your engine runs cycles locally, `evolution/model_evolver.py` will automatically generate your own `datasets/*.jsonl`, `memory/evolutionary_exemplars.json`, `evolution/Modelfile`, and `evolution/train_lora.py` (all gitignored).
+
+---
+
+## VI. Mission Control Dashboard & Cognitive Chat Interface
+
+The FastAPI + Uvicorn server (`web/server.py`) serves two live web interfaces on **`http://127.0.0.1:3080`**:
+
+### 1. Mission Control Dashboard (`http://127.0.0.1:3080`)
+- **Live Loop Controls**: `Start Loop`, `Pause`, `Step Once`, `Reset Cycle`, and **`Reset Metrics`** (backs up telemetry and establishes a clean baseline).
+- **6-Agent Pipeline Visualizer**: Real-time highlight of the active agent in the cognitive loop.
+- **Agent Dialogue Stream & Verification Inspector**: Inspect live premises, SymPy SAT proofs, hints, reflections, and homeostat adjustments.
+- **Scorecard & Model Evolution Panel**: Live accuracy, attempt counts, per-modality / per-domain breakdowns, active tools, and generation progress.
+- **Multi-Provider LLM Switcher & Tweaks Modal**: Switch live between **Simulated (SymPy Offline)**, **Ollama (Local/Remote)**, **OpenAI**, and **Custom OpenAI-Compatible** endpoints, plus adjust step interval, retries, complexity bounds, and active domains.
+
+### 2. Interactive Cognitive Chat (`http://127.0.0.1:3080/chat`)
+Powered by `llm/chat_solver.py` and `/api/chat/solve`:
+- **Epistemic Auto-Detection**: Analyzes natural-language problems and automatically selects the appropriate reasoning modality (or allows manual override across all frameworks).
+- **3-Tier Structured Output**:
+  1. **Modality & Rationale Banner** explaining why the framework was selected.
+  2. **Expandable `<think>` Deliberation Trace** showing internal reasoning.
+  3. **Numbered `[FORMAL REASONING: <TYPE>]` Derivation** + highlighted **Verified Conclusion**.
+- **1-Click Test Scenarios** for Counterfactuals, Diagnostic Abduction, Symbolic Logic, Teleo-Abduction, and Ethical Deduction.
+
+---
+
+## VII. Quick Start & Installation
+
+### Prerequisites
+- **Python 3.10+**
+- **Ollama** (optional, recommended for local GPU inference with `deepseek-r1:14b` / `mind-reasoner`)
+- **MySQL 8+** (optional — the engine automatically falls back to zero-config local **SQLite** when `USE_SQLITE=1` or MySQL is unreachable)
+
+### 1. Clone & Install Dependencies
+```bash
+git clone https://github.com/MindxCorp/reasoning-engine.git
+cd reasoning-engine
+python -m venv .venv
+# Windows:
+.venv\Scripts\activate
+# macOS / Linux:
+source .venv/bin/activate
+
+pip install -r requirements.txt
+```
+
+### 2. Configure Environment
+Copy the template and edit your settings:
+```bash
+cp .env.example .env
+```
+- For **instant zero-config testing**, keep `USE_SQLITE=1` and `LLM_PROVIDER=simulated` (or `LLM_PROVIDER=ollama` with Ollama running locally).
+- Never commit `.env` — it is ignored by `.gitignore`.
+
+### 3. Build the Local Ollama Model (Optional, Recommended for 24GB GPU)
+```bash
+ollama pull deepseek-r1:14b
+ollama create mind-reasoner -f ./evolution/Modelfile.example
+```
+
+### 4. Launch Mission Control & Cognitive Chat
+- **Windows (Batch):** `start_dashboard.bat`
+- **Windows (PowerShell):** `.\start_dashboard.ps1`
+- **Cross-Platform / Direct:**
+  ```bash
+  python web/server.py
+  ```
+Open:
+- **Mission Control Dashboard:** `http://127.0.0.1:3080`
+- **Cognitive Chat Interface:** `http://127.0.0.1:3080/chat`
+
+### 5. Headless / Single-Step CLI Execution
+```bash
+# Execute a single cognitive step via the 6-agent state machine:
+python cycle_manager.py
+
+# Or inspect database metrics in the terminal:
+python status_dashboard.py
+```
+
+---
+
+## VIII. Repository Structure
+
+```text
+reasoning_engine/
+├── agents/                     # Primary 6-agent loop + auxiliary agents
+│   ├── teacher_agent.py        # Curriculum-guided task synthesis
+│   ├── curriculum_selector.py  # Homeostatic focus selection (<80% / >90%)
+│   ├── student_agent.py        # Formal CoT solver with exemplars & retry hints
+│   ├── tester_agent.py         # Deterministic + LLM-Judge verification & retries
+│   ├── reflective_agent.py     # Complexity cliff & tool reliability audits
+│   ├── planner_agent.py        # 85% Homeostat Governor & task planning
+│   ├── principal_agent.py      # Safety ceilings & executive decisions
+│   ├── meta_agent.py           # Hybrid reasoning subtype mutation
+│   ├── assistant_agent.py      # Autonomous tool repair/generation
+│   ├── tool_tester_agent.py    # Automated tool health testing
+│   └── question_builder_agent.py
+├── tasks/                      # 12 reasoning generators + curriculum banks
+│   ├── curriculum_banks.py     # Domain banks + dynamic complexity escalation
+│   ├── logic_rules.py          # Symbolic logic generator (SymPy-grounded)
+│   ├── hybrid/teleo_abduction.py
+│   └── {deduction,abduction,induction,counterfactual,teleological,...}.py
+├── llm/                        # Multi-provider LLM interface & chat solver
+│   ├── mind_interface.py       # Simulated, Ollama, OpenAI, Custom endpoints
+│   ├── llm_utils.py            # Formal CoT templates & prompt construction
+│   ├── reasoning_judge.py      # Semantic verification judge fallback
+│   └── chat_solver.py          # Epistemic classifier & interactive solver
+├── tools/                      # Verifiers & cognitive tools
+│   ├── symbolic_verifier.py    # SymPy SAT validity & counter-model prover
+│   ├── dag_explorer.py         # Causal DAG traversal
+│   ├── symbolic_planner.py     # Goal/constraint planner
+│   └── sandbox_utils.py        # Safe AST/subprocess sandboxing
+├── executor/
+│   └── triplet_executor.py     # Safe program/input/output triplet evaluator
+├── evolution/                  # Recursive model promotion & fine-tuning
+│   ├── model_evolver.py        # Generation tracking & local artifact generator
+│   └── Modelfile.example       # Starter Ollama template (local models gitignored)
+├── memory/                     # Active in-context memory & evolution logs
+│   ├── evolutionary_memory.py  # Gold exemplar indexing & retrieval
+│   └── reasoning_evolution.py  # Symbolic longitudinal performance logger
+├── db/
+│   └── connect.py              # MySQL primary + automatic SQLite fallback
+├── web/                        # Mission Control & Cognitive Chat UI
+│   ├── server.py               # FastAPI + Uvicorn backend API
+│   ├── index.html              # Mission Control dashboard
+│   ├── chat.html               # Interactive Cognitive Chat UI
+│   ├── dashboard.js            # Live telemetry & modal controllers
+│   └── style.css               # Mission Control dark theme
+├── datasets/                   # Distillation scripts (JSONL outputs gitignored)
+├── scripts/                    # Maintenance & DB registration utilities
+├── utils/                      # State tracker/healer, complexity estimator, hints
+├── cycle_manager.py            # 6-agent state machine orchestrator
+├── distillation_builder.py     # Stages verified traces into distillation DB
+├── export_distillation_dataset.py
+├── .env.example                # Safe environment variable template
+├── .gitignore                  # Excludes secrets, DBs, logs, large JSONLs
+├── LICENSE                     # GNU Affero General Public License v3.0 (AGPL-3.0)
+└── requirements.txt            # Python dependencies
+```
+
+---
+
+## IX. Contributing & Bug Fixes
+
+Community contributions, bug reports, and reasoning framework suggestions are welcome!
+
+1. **Report a Bug or Suggest a Feature**: Open an [Issue](https://github.com/MindxCorp/reasoning-engine/issues) describing the reproduction steps, modality, or proposed enhancement.
+2. **Submit a Code Fix**:
+   - Fork the repository (`MindxCorp/reasoning-engine`).
+   - Create a feature/fix branch (`git checkout -b fix/your-change`).
+   - Commit your changes cleanly (ensure `.env` and runtime data remain untracked).
+   - Open a **Pull Request** describing what your change resolves.
+   - *Note:* By submitting a Pull Request, you agree that your contribution may be distributed under both the **AGPL-3.0** license and any commercial license offered by **MindxCorp**.
+
+---
+
+## X. License & Commercial Licensing
+
+**Copyright © 2025–2026 David Grooms (MindxCorp). All rights reserved.**
+
+### Open-Source License (GNU AGPL-3.0)
+This project is free and open-source software licensed under the **GNU Affero General Public License v3.0 ([LICENSE](./LICENSE))**.
+
+- **Free for individuals, researchers, educators, and open-source builders:** You are free to download, run, study, modify, and redistribute this software and its local LLM pipelines.
+- **Copyleft / Network Use:** If you modify this software and distribute it—or deploy a modified version as a network service / API / application—you must make your complete corresponding source code available under the same **AGPL-3.0** license.
+
+### Commercial & Enterprise Licensing
+If your organization wants to embed the **Cognitive Reasoning Engine** (or derivatives/pipelines built from it) inside a **proprietary, closed-source product or commercial AI stack** without the open-source disclosure obligations of AGPL-3.0—or to inquire about custom enterprise licensing or IP acquisition—please contact **David Grooms / MindxCorp** via GitHub ([@MindxCorp](https://github.com/MindxCorp)).

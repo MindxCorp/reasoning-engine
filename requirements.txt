@@ -1,0 +1,27 @@
+# Core Web & API Server
+fastapi>=0.110.0
+uvicorn>=0.29.0
+python-dotenv>=1.0.1
+httpx>=0.27.0
+
+# Symbolic Verification, Graph & Logic Utilities
+sympy>=1.12
+networkx>=3.2
+python-Levenshtein>=0.25.0
+
+# LLM & Database Drivers
+openai>=1.30.0
+pymysql>=1.1.0
+
+# Optional: Legacy status API (web/api/status_api.py)
+flask>=3.0.0
+
+# Optional: Local 24GB-GPU QLoRA Fine-Tuning (evolution/train_lora.py)
+# Uncomment if running GPU fine-tuning directly:
+# torch>=2.2.0
+# transformers>=4.40.0
+# peft>=0.10.0
+# trl>=0.8.0
+# bitsandbytes>=0.43.0
+# accelerate>=0.30.0
+# datasets>=2.19.0

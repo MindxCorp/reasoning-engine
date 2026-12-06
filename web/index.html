@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>🧠 Cognitive Reasoning Engine - Mission Control</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script defer src="dashboard.js"></script>
+</head>
+<body>
+  <div class="app-container">
+    <!-- Top Header -->
+    <header class="top-nav">
+      <div class="logo-area">
+        <span class="logo-icon">🧠</span>
+        <div>
+          <h1>Cognitive Reasoning Engine</h1>
+          <p class="subtitle">Recursive Self-Evolving Neuro-Symbolic Architecture</p>
+        </div>
+      </div>
+
+      <!-- Live Controls -->
+      <div class="controls-toolbar">
+        <div class="loop-status-pill" id="loop-status-pill">
+          <span class="pulse-dot"></span>
+          <span id="loop-status-text">PAUSED</span>
+        </div>
+
+        <button id="btn-start" class="btn btn-primary" title="Start continuous reasoning loop">
+          <span>▶️</span> Start Loop
+        </button>
+        <button id="btn-stop" class="btn btn-secondary" title="Pause reasoning loop">
+          <span>⏸️</span> Pause
+        </button>
+        <button id="btn-step" class="btn btn-action" title="Execute exactly one agent step">
+          <span>⏭️</span> Step Once
+        </button>
+        <button id="btn-reset" class="btn btn-outline" title="Reset state and start fresh cycle">
+          <span>🔄</span> Reset Cycle
+        </button>
+        <button id="btn-reset-metrics" class="btn btn-danger-outline" title="Reset performance metrics and establish a clean baseline">
+          <span>🧹</span> Reset Metrics
+        </button>
+        <button id="btn-tweak" class="btn btn-outline" title="Open tweakable parameter controls">
+          <span>⚙️</span> Tweaks
+        </button>
+        <button id="btn-llm" class="btn btn-outline" title="Switch & configure reasoning LLM (Ollama, OpenAI, Simulated)">
+          <span>🧠</span> <span id="header-llm-label">LLM: Simulated</span>
+        </button>
+        <a href="/chat" class="btn btn-primary" title="Open Interactive Cognitive Chat Interface" target="_blank" style="text-decoration: none; display: inline-flex; align-items: center; gap: 6px;">
+          <span>💬</span> Cognitive Chat
+        </a>
+      </div>
+    </header>
+
+    <!-- Cognitive Agent Pipeline Flow -->
+    <section class="pipeline-section">
+      <div class="pipeline-flow">
+        <div class="agent-node" id="node-teacher_agent">
+          <div class="node-icon">🧑‍🏫</div>
+          <div class="node-title">Teacher</div>
+          <div class="node-desc">Curriculum & Synthesis</div>
+        </div>
+        <div class="flow-arrow">➔</div>
+        <div class="agent-node" id="node-student_agent">
+          <div class="node-icon">👨‍🎓</div>
+          <div class="node-title">Student</div>
+          <div class="node-desc">CoT Symbolic Derivation</div>
+        </div>
+        <div class="flow-arrow">➔</div>
+        <div class="agent-node" id="node-tester_agent">
+          <div class="node-icon">🧪</div>
+          <div class="node-title">Tester</div>
+          <div class="node-desc">SymPy SAT Ground Truth</div>
+        </div>
+        <div class="flow-arrow">➔</div>
+        <div class="agent-node" id="node-reflective_agent">
+          <div class="node-icon">🪞</div>
+          <div class="node-title">Reflective</div>
+          <div class="node-desc">Complexity Drop & Audit</div>
+        </div>
+        <div class="flow-arrow">➔</div>
+        <div class="agent-node" id="node-planner_agent">
+          <div class="node-icon">🧭</div>
+          <div class="node-title">Planner</div>
+          <div class="node-desc">Mutation Strategy</div>
+        </div>
+        <div class="flow-arrow">➔</div>
+        <div class="agent-node" id="node-principal_agent">
+          <div class="node-icon">🏛️</div>
+          <div class="node-title">Principal</div>
+          <div class="node-desc">Evolution & Curriculum</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Workspace Grid -->
+    <main class="main-grid">
+      <!-- Left Column: Agent Dialogue & Active Problem Inspector -->
+      <div class="primary-column">
+        <!-- Live Agent Text Exchange Panel -->
+        <section class="card terminal-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <span class="card-icon">💬</span>
+              <h2>Agent Dialogue Stream</h2>
+              <span class="stream-badge">LIVE COGNITIVE BUS</span>
+            </div>
+            <div class="header-actions">
+              <label class="toggle-label">
+                <input type="checkbox" id="autoscroll-toggle" checked /> Auto-scroll
+              </label>
+              <button id="btn-clear-logs" class="btn-xs">Clear View</button>
+            </div>
+          </div>
+          <div id="agent-dialogue-stream" class="dialogue-stream">
+            <!-- Dynamically populated -->
+          </div>
+        </section>
+
+        <!-- Active Problem & Verification Inspector -->
+        <section class="card inspector-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <span class="card-icon">🔍</span>
+              <h2>Active Problem & Truth Verification Inspector</h2>
+            </div>
+            <span id="task-badge" class="badge">NO ACTIVE TASK</span>
+          </div>
+          <div class="inspector-body" id="inspector-content">
+            <div class="empty-state">Waiting for task generation...</div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Column: Goals, Scorecard, Evolution, Tools -->
+      <aside class="sidebar-column">
+        <!-- Model Evolution & Distillation Card -->
+        <section class="card evolution-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <span class="card-icon">🧬</span>
+              <h2>Model Evolution</h2>
+            </div>
+            <span class="generation-pill" id="gen-pill">Mind-Gen-0</span>
+          </div>
+          <div class="evolution-stats">
+            <div class="stat-row">
+              <span>Verified CoT Distillations</span>
+              <strong id="stat-verified-traces">0</strong>
+            </div>
+            <div class="stat-row">
+              <span>Active Evolved In-Context Exemplars</span>
+              <strong id="stat-evolved-exemplars">0</strong>
+            </div>
+            <div class="stat-row">
+              <span>Next Generation Threshold</span>
+              <strong id="stat-threshold">3 traces</strong>
+            </div>
+            <div class="progress-container">
+              <div class="progress-bar" id="evolution-progress-bar" style="width: 0%"></div>
+            </div>
+            <div id="generation-history-list" class="mini-history"></div>
+          </div>
+        </section>
+
+        <!-- Goals & Scorecard -->
+        <section class="card scorecard-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <span class="card-icon">📊</span>
+              <h2>Goals & Reasoning Scorecard</h2>
+            </div>
+          </div>
+          
+          <div class="scorecard-summary">
+            <div class="score-circle">
+              <span class="big-score" id="score-accuracy">0%</span>
+              <span class="score-label">Accuracy</span>
+            </div>
+            <div class="score-details">
+              <div class="stat-row">
+                <span>Total Attempts</span>
+                <strong id="score-total-attempts">0</strong>
+              </div>
+              <div class="stat-row">
+                <span>Successful Proofs</span>
+                <strong id="score-successful">0</strong>
+              </div>
+              <div class="stat-row">
+                <span>Curriculum Focus</span>
+                <strong id="goal-domain">logic (1-5)</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="performance-breakdown">
+            <h3>Performance by Reasoning Type</h3>
+            <div id="breakdown-by-type" class="bars-container"></div>
+
+            <h3>Performance by Domain</h3>
+            <div id="breakdown-by-domain" class="bars-container"></div>
+          </div>
+        </section>
+
+        <!-- Active Tools Card -->
+        <section class="card tools-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <span class="card-icon">🛠️</span>
+              <h2>Active Verifier & Tools</h2>
+            </div>
+          </div>
+          <div id="tools-list" class="tools-grid"></div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- Tweakable Parameters Modal -->
+    <div id="tweak-modal" class="modal-backdrop hidden">
+      <div class="modal-dialog">
+        <div class="modal-header">
+          <h2>⚙️ Tweak Reasoning Loop Parameters</h2>
+          <button id="btn-close-modal" class="btn-close">&times;</button>
+        </div>
+        <div class="modal-body">
+          <div class="form-group">
+            <label for="param-interval">Step Delay (seconds between agent turns):</label>
+            <div class="slider-group">
+              <input type="range" id="param-interval" min="0.5" max="10.0" step="0.5" value="2.0" />
+              <span id="val-interval">2.0s</span>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="param-solver-mode">Student Solver Engine:</label>
+            <select id="param-solver-mode" class="form-select">
+              <option value="simulated">Simulated / SymPy SAT Solver (Offline & Fast)</option>
+              <option value="api">OpenAI / LLM API (Uses OPENAI_API_KEY)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="param-retries">Student Max Retry Attempts:</label>
+            <input type="number" id="param-retries" class="form-input" min="1" max="5" value="3" />
+          </div>
+
+          <div class="form-group">
+            <label>Target Complexity Band (min_cx to max_cx):</label>
+            <div class="range-inputs">
+              <input type="number" id="param-min-cx" class="form-input" min="1" max="10" value="1" />
+              <span>to</span>
+              <input type="number" id="param-max-cx" class="form-input" min="1" max="10" value="5" />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="param-threshold">Distillation Batch Threshold (promotes model every N traces):</label>
+            <input type="number" id="param-threshold" class="form-input" min="1" max="20" value="3" />
+          </div>
+
+          <div class="form-group">
+            <label>Active Curriculum Domains:</label>
+            <div class="checkbox-grid" id="domains-checkboxes">
+              <label><input type="checkbox" value="computer_science" checked /> Computer Science</label>
+              <label><input type="checkbox" value="physics" checked /> Physics</label>
+              <label><input type="checkbox" value="ethics" checked /> Ethics</label>
+              <label><input type="checkbox" value="math" checked /> Math</label>
+              <label><input type="checkbox" value="logic" checked /> Logic</label>
+              <label><input type="checkbox" value="biology" checked /> Biology</label>
+              <label><input type="checkbox" value="legal" checked /> Legal</label>
+              <label><input type="checkbox" value="general" checked /> General</label>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-save-params" class="btn btn-primary">Save & Apply Tweaks</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- LLM Provider & Model Switcher Modal -->
+    <div id="llm-modal" class="modal-backdrop hidden">
+      <div class="modal-dialog" style="max-width: 640px; max-height: 88vh; overflow-y: auto;">
+        <div class="modal-header">
+          <h2>🧠 Student & Training AI LLM Setup</h2>
+          <button id="btn-close-llm-modal" class="btn-close">&times;</button>
+        </div>
+        <div class="modal-body">
+          <!-- 1. Student Solver LLM -->
+          <div class="form-group">
+            <label for="llm-provider-select"><strong>👨‍🎓 Student Solver LLM</strong> (Model being evaluated & distilled):</label>
+            <select id="llm-provider-select" class="form-select">
+              <option value="ollama">🦙 Ollama (Local/Remote — Default: deepseek-r1:14b)</option>
+              <option value="openai">⚡ OpenAI Cloud API (gpt-4o, o3-mini, o1...)</option>
+              <option value="anthropic">🟠 Anthropic Claude (Claude 3.7 / 3.5 Sonnet, Haiku...)</option>
+              <option value="custom">🌐 Custom OpenAI-Compatible (DeepSeek, Groq, vLLM, LM Studio)</option>
+              <option value="simulated">🧪 Simulated Cognitive Engine (Fast, Offline, SymPy Proofs)</option>
+            </select>
+          </div>
+
+          <!-- Ollama Settings Section -->
+          <div id="section-ollama" class="provider-subpanel hidden">
+            <div class="form-group">
+              <label for="ollama-host">Ollama Server Base URL:</label>
+              <div class="input-with-button">
+                <input type="text" id="ollama-host" class="form-input" placeholder="http://127.0.0.1:11434" value="http://127.0.0.1:11434" />
+                <button id="btn-fetch-ollama" class="btn btn-secondary">🔍 Fetch Models</button>
+              </div>
+              <small class="field-hint">Supports localhost or remote Ollama server IP (e.g. <code>http://192.168.1.100:11434</code>).</small>
+            </div>
+
+            <div id="ollama-status-badge" class="connection-status-pill hidden"></div>
+
+            <div class="form-group">
+              <label for="ollama-model-select">Student Ollama Model:</label>
+              <div class="input-with-button">
+                <select id="ollama-model-select" class="form-select">
+                  <option value="deepseek-r1:14b">deepseek-r1:14b (Default Reasoning)</option>
+                  <option value="mind-reasoner:latest">mind-reasoner:latest (Local Evolved)</option>
+                  <option value="deepseek-r1:8b">deepseek-r1:8b</option>
+                  <option value="qwen2.5-coder:7b-instruct">qwen2.5-coder:7b-instruct (Coding)</option>
+                  <option value="llama3.2">llama3.2</option>
+                  <option value="mistral">mistral</option>
+                  <option value="__custom__">Custom / Enter Tag manually...</option>
+                </select>
+                <input type="text" id="ollama-custom-model" class="form-input hidden" placeholder="e.g. deepseek-r1:14b" />
+              </div>
+            </div>
+          </div>
+
+          <!-- OpenAI Settings Section -->
+          <div id="section-openai" class="provider-subpanel hidden">
+            <div class="form-group">
+              <label for="openai-model-select">Student OpenAI Model:</label>
+              <select id="openai-model-select" class="form-select">
+                <option value="gpt-4o">gpt-4o (Omni Reasoning & Tools)</option>
+                <option value="gpt-4o-mini">gpt-4o-mini (Fast & Efficient)</option>
+                <option value="o3-mini">o3-mini (High-Speed Reasoning)</option>
+                <option value="o1">o1 (Deliberate Reasoning)</option>
+                <option value="gpt-4-turbo">gpt-4-turbo</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Anthropic Settings Section -->
+          <div id="section-anthropic" class="provider-subpanel hidden">
+            <div class="form-group">
+              <label for="anthropic-model-select">Student Claude Model:</label>
+              <select id="anthropic-model-select" class="form-select">
+                <option value="claude-3-7-sonnet-20250219">claude-3-7-sonnet (Reasoning & Coding)</option>
+                <option value="claude-3-5-sonnet-20241022">claude-3-5-sonnet (Balanced & Tools)</option>
+                <option value="claude-3-5-haiku-20241022">claude-3-5-haiku (Fast)</option>
+                <option value="claude-3-opus-20240229">claude-3-opus</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Custom OpenAI-Compatible Section -->
+          <div id="section-custom" class="provider-subpanel hidden">
+            <div class="form-group">
+              <label for="custom-base-url">API Base URL:</label>
+              <input type="text" id="custom-base-url" class="form-input" placeholder="https://api.deepseek.com/v1" />
+            </div>
+            <div class="form-group">
+              <label for="custom-model-name">Model Identifier:</label>
+              <input type="text" id="custom-model-name" class="form-input" placeholder="deepseek-reasoner" />
+            </div>
+          </div>
+
+          <hr style="border: 0; border-top: 1px solid var(--border); margin: 16px 0;" />
+
+          <!-- 2. Training AI LLM (Teacher Question Creation & Tester/Judge Evaluation) -->
+          <div class="form-group">
+            <label for="training-provider-select"><strong>🧑‍🏫 Training AI LLM</strong> (Creates Questions & Grades/Tests Answers):</label>
+            <select id="training-provider-select" class="form-select">
+              <option value="ollama">🦙 Ollama Local (Default: deepseek-r1:14b)</option>
+              <option value="openai">⚡ OpenAI GPT / o-series (Requires OPENAI_API_KEY in .env)</option>
+              <option value="anthropic">🟠 Anthropic Claude (Requires ANTHROPIC_API_KEY in .env)</option>
+              <option value="custom">🌐 Custom OpenAI-Compatible API (DeepSeek / Groq / vLLM)</option>
+              <option value="simulated">🧪 Simulated Offline (Curriculum Banks + Baseline Verifier)</option>
+            </select>
+            <small id="training-fallback-hint" class="field-hint">
+              Automatically falls back to local Ollama (<code>deepseek-r1:14b</code>) if cloud API credentials are not provided in <code>.env</code>.
+            </small>
+          </div>
+
+          <div class="form-group">
+            <label for="training-model-input">Training AI Model Tag / Name:</label>
+            <input type="text" id="training-model-input" class="form-input" placeholder="deepseek-r1:14b, gpt-4o, o3-mini, claude-3-7-sonnet-20250219..." value="deepseek-r1:14b" />
+            <small class="field-hint">Preset suggestions update automatically when switching Training AI provider.</small>
+          </div>
+
+          <div class="form-group" style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div>
+              <label for="training-profile-select">Model Specialization Profile:</label>
+              <select id="training-profile-select" class="form-select">
+                <option value="reasoning">🧠 Reasoning (Formal CoT, LoRA r=32)</option>
+                <option value="tools">🛠️ Tools / Structured JSON (LoRA r=16)</option>
+                <option value="coding">💻 Coding / Verifiers (LoRA r=32)</option>
+              </select>
+            </div>
+            <div>
+              <label for="training-question-mode">Question Synthesis Mode:</label>
+              <select id="training-question-mode" class="form-select">
+                <option value="hybrid">🔀 Hybrid (AI Questions + Curriculum Banks)</option>
+                <option value="llm">🤖 AI-Generated Questions (Training LLM)</option>
+                <option value="bank">📚 Curriculum Banks Only (Fast Offline)</option>
+              </select>
+            </div>
+          </div>
+
+          <hr style="border: 0; border-top: 1px solid var(--border); margin: 16px 0;" />
+
+          <!-- 3. Cloud API Credentials (Saved safely to .env) -->
+          <div class="form-group">
+            <label for="openai-api-key">OpenAI API Key (<code>OPENAI_API_KEY</code>):</label>
+            <input type="password" id="openai-api-key" class="form-input" placeholder="sk-... (optional, leave blank to keep existing)" />
+          </div>
+          <div class="form-group">
+            <label for="anthropic-api-key">Anthropic Claude API Key (<code>ANTHROPIC_API_KEY</code>):</label>
+            <input type="password" id="anthropic-api-key" class="form-input" placeholder="sk-ant-... (optional, leave blank to keep existing)" />
+          </div>
+          <div class="form-group">
+            <label for="custom-api-key">Custom Endpoint API Key (<code>CUSTOM_API_KEY</code>):</label>
+            <input type="password" id="custom-api-key" class="form-input" placeholder="Bearer Token / API Key (optional)" />
+            <small class="field-hint">All keys are stored strictly in local <code>.env</code> (gitignored) and never exposed over API responses.</small>
+          </div>
+
+          <!-- General LLM Params -->
+          <div class="form-group">
+            <label for="llm-temperature">Sampling Temperature (0.0 = strict logic, 0.7 = creative):</label>
+            <div class="slider-group">
+              <input type="range" id="llm-temperature" min="0.0" max="1.0" step="0.05" value="0.2" />
+              <span id="val-temperature">0.2</span>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="llm-persist-env" checked />
+              Save configuration & credentials to <code>.env</code> file for persistence
+            </label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-save-llm-config" class="btn btn-primary">Apply & Switch LLMs</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

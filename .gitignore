@@ -1,0 +1,65 @@
+# Environment & Secrets (NEVER commit real keys or credentials)
+.env
+.env.*
+!.env.example
+
+# Python build, cache, and virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+venv/
+.venv/
+env/
+.pytest_cache/
+.mypy_cache/
+
+# Local databases & SQL dumps
+db/*.db
+db/*.sqlite
+db/*.sqlite3
+*.sqlite
+*.sqlite3
+*.sql
+
+# Generated distillation datasets (can exceed GitHub's 100MB file limit)
+datasets/*.jsonl
+datasets/*.json
+datasets/*.csv
+datasets/*.parquet
+
+# Runtime evolution state, auto-generated model artifacts, weights, and memory caches
+evolution/checkpoints/
+evolution/generation_manifest.json
+evolution/Modelfile
+evolution/train_lora.py
+memory/evolutionary_exemplars.json
+memory/task_buffers.json
+models/
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# Runtime logs, backups, dev notes, and temporary scratch artifacts
+logs/*.log
+logs/*.jsonl
+logs/tool_tests/
+archive/
+hold/
+scratch/
+file_manifest.txt
+notes.md
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
