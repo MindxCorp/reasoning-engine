@@ -24,6 +24,8 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
       padding: 12px 20px;
       background: var(--bg-card);
       border: 1px solid var(--border);
@@ -368,6 +370,10 @@
       font-family: var(--font-mono);
       color: var(--accent-cyan);
     }
+
+    .hidden {
+      display: none !important;
+    }
   </style>
 </head>
 <body>
@@ -382,11 +388,17 @@
         </div>
       </div>
 
-      <div style="display: flex; align-items: center; gap: 12px;">
-        <div class="vram-pill" title="Optimized for local 24GB GPU">
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <div class="vram-pill" title="Optimized for local 24GB GPU (mind-reasoner 14B in ~9.0GB VRAM)">
           <span class="pulse-dot"></span>
-          <span>GPU: 24GB Ready (mind-reasoner 14B in ~9.0GB VRAM)</span>
+          <span>GPU: 24GB Ready</span>
         </div>
+        <a href="/premise-factory" class="btn btn-action" style="text-decoration: none; font-size: 0.85rem; padding: 6px 14px;" title="Open Premise Factory (Extract Premises & Irving Copi Symbolic Logic)">
+          🏭 Go to Premise Factory
+        </a>
+        <button id="btn-reset-chat" class="btn btn-danger-outline" onclick="resetChat()" style="font-size: 0.85rem; padding: 6px 14px;" title="Clear saved chat history and input draft">
+          🔄 Reset Chat
+        </button>
         <a href="/" class="btn btn-outline" style="text-decoration: none; font-size: 0.85rem; padding: 6px 14px;">
           ◀ Mission Control
         </a>
@@ -397,6 +409,12 @@
     <div class="chat-body-container">
       <!-- Left Config Sidebar -->
       <aside class="chat-sidebar">
+        <div>
+          <a href="/premise-factory" class="btn btn-action" style="width: 100%; justify-content: center; text-decoration: none; padding: 10px 14px; font-size: 0.88rem;" title="Extract premises, Copi symbols, and truth tables from text, files, or URLs">
+            🏭 Go to Premise Factory
+          </a>
+        </div>
+
         <div>
           <div class="sidebar-section-title">Reasoning Modality</div>
           <select id="select-modality" class="form-select" style="width: 100%;">
@@ -485,6 +503,10 @@
 
         <!-- Input Footer -->
         <div class="chat-input-bar">
+          <div id="premise-factory-banner" class="hidden" style="background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.4); color: #34d399; padding: 6px 12px; border-radius: 8px; font-size: 0.8rem; display: flex; justify-content: space-between; align-items: center;">
+            <span>🏭 <strong>Premises loaded from Premise Factory</strong> (Modality set to Symbolic Logic) — review or click <strong>Solve</strong>.</span>
+            <button onclick="this.parentElement.classList.add('hidden')" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:1rem;">×</button>
+          </div>
           <div class="input-row">
             <textarea
               id="user-input"
@@ -534,12 +556,250 @@
       }
     };
 
+    const CHAT_STORAGE_KEY = "cognitive_chat_state_v1";
+    let chatHistory = [];
+    let chatSaveTimer = null;
+    let lastSavedAt = 0;
+    const initialWelcomeHtml = document.getElementById("chat-messages").innerHTML;
+
+    function buildChatSnapshot() {
+      lastSavedAt = Date.now();
+      return {
+        history: chatHistory,
+        draftInput: document.getElementById("user-input").value || "",
+        modality: document.getElementById("select-modality").value || "auto",
+        domain: document.getElementById("select-domain").value || "general",
+        savedAt: lastSavedAt
+      };
+    }
+
+    function pushChatStateToServer(payload) {
+      try {
+        fetch("/api/ui-state/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          keepalive: true
+        }).catch(() => {});
+      } catch (_) {}
+    }
+
+    function saveChatState(immediateServerSync = false) {
+      const payload = buildChatSnapshot();
+      try {
+        localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(payload));
+      } catch (e) {
+        try {
+          payload.history = chatHistory.slice(-15);
+          localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(payload));
+        } catch (_) {}
+      }
+
+      if (immediateServerSync) {
+        if (chatSaveTimer) {
+          clearTimeout(chatSaveTimer);
+          chatSaveTimer = null;
+        }
+        pushChatStateToServer(payload);
+      } else {
+        if (chatSaveTimer) clearTimeout(chatSaveTimer);
+        chatSaveTimer = setTimeout(() => {
+          pushChatStateToServer(payload);
+          chatSaveTimer = null;
+        }, 250);
+      }
+    }
+
+    function appendUserBubble(text) {
+      const chatMessages = document.getElementById("chat-messages");
+      const welcome = document.getElementById("welcome-card");
+      if (welcome) welcome.remove();
+
+      const userBubble = document.createElement("div");
+      userBubble.className = "msg-user";
+      userBubble.style.whiteSpace = "pre-wrap";
+      userBubble.textContent = text;
+      chatMessages.appendChild(userBubble);
+      return userBubble;
+    }
+
+    function renderAssistantError(container, label, message) {
+      container.innerHTML = `
+        <div class="assistant-card-header">
+          <span class="modality-badge" style="border-color: var(--accent-red); color: var(--accent-red);">❌ ${escapeHtml(label)}</span>
+        </div>
+        <div style="color: var(--accent-red); font-size: 0.9rem;">${escapeHtml(message)}</div>
+      `;
+    }
+
+    function applyChatSnapshot(saved) {
+      if (!saved || typeof saved !== "object") return;
+      lastSavedAt = saved.savedAt || Date.now();
+
+      const inputEl = document.getElementById("user-input");
+      if (typeof saved.draftInput === "string") {
+        inputEl.value = saved.draftInput;
+        if (saved.draftInput) {
+          inputEl.style.height = "auto";
+          inputEl.style.height = Math.min(inputEl.scrollHeight, 160) + "px";
+        } else {
+          inputEl.style.height = "";
+        }
+      }
+      if (saved.modality) document.getElementById("select-modality").value = saved.modality;
+      if (saved.domain) document.getElementById("select-domain").value = saved.domain;
+
+      const chatMessages = document.getElementById("chat-messages");
+      if (Array.isArray(saved.history) && saved.history.length > 0) {
+        chatHistory = saved.history;
+        chatMessages.innerHTML = "";
+
+        for (const item of chatHistory) {
+          if (item.role === "user") {
+            appendUserBubble(item.text || "");
+          } else if (item.role === "assistant") {
+            const card = document.createElement("div");
+            card.className = "msg-assistant";
+            if (item.status === "error") {
+              renderAssistantError(card, item.errorLabel || "Error", item.error || "Unknown inference error");
+            } else if (item.data) {
+              renderAssistantResponse(card, item.data);
+            }
+            chatMessages.appendChild(card);
+          }
+        }
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+      } else {
+        chatHistory = [];
+        chatMessages.innerHTML = initialWelcomeHtml;
+      }
+    }
+
+    function getLocalChatSnapshot() {
+      try {
+        const raw = localStorage.getItem(CHAT_STORAGE_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    async function hydrateChatAndHandoff() {
+      // 1. Immediate local restore so there is zero flash
+      const localSaved = getLocalChatSnapshot();
+      if (localSaved) {
+        applyChatSnapshot(localSaved);
+      }
+
+      // 2. Reconcile with server-side persistent UI state (works across origins/tabs)
+      try {
+        const resp = await fetch("/api/ui-state/chat", { cache: "no-store" });
+        if (resp.ok) {
+          const serverPayload = await resp.json();
+          const serverSaved = serverPayload && serverPayload.state;
+          if (serverSaved && typeof serverSaved === "object") {
+            const localTs = (localSaved && localSaved.savedAt) || 0;
+            const serverTs = serverSaved.savedAt || 0;
+            const localEmpty = !localSaved || (!(localSaved.history && localSaved.history.length) && !localSaved.draftInput);
+            if (localEmpty || serverTs > localTs) {
+              applyChatSnapshot(serverSaved);
+              try {
+                localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(serverSaved));
+              } catch (_) {}
+            }
+          }
+        }
+      } catch (_) {}
+
+      // 3. Hydrate any incoming premises sent from Premise Factory (/premise-factory)
+      const params = new URLSearchParams(window.location.search);
+      const fromFactory = params.get("from") === "premise_factory";
+      const queryPremises = params.get("premises");
+      let handoff = null;
+
+      try {
+        const raw = localStorage.getItem("premise_factory_pending_prompt");
+        if (raw) {
+          handoff = JSON.parse(raw);
+          localStorage.removeItem("premise_factory_pending_prompt");
+        }
+      } catch (_) {}
+
+      if (!handoff) {
+        try {
+          const hResp = await fetch("/api/ui-state/chat_handoff", { cache: "no-store" });
+          if (hResp.ok) {
+            const hData = await hResp.json();
+            if (hData && hData.state && hData.state.text) {
+              handoff = hData.state;
+              fetch("/api/ui-state/chat_handoff", { method: "DELETE", keepalive: true }).catch(() => {});
+            }
+          }
+        } catch (_) {}
+      } else {
+        fetch("/api/ui-state/chat_handoff", { method: "DELETE", keepalive: true }).catch(() => {});
+      }
+
+      const incomingText = (handoff && handoff.text) || queryPremises;
+      if (incomingText && (fromFactory || queryPremises || (handoff && Date.now() - (handoff.timestamp || 0) < 300000))) {
+        const inputEl = document.getElementById("user-input");
+        inputEl.value = incomingText;
+        inputEl.style.height = "auto";
+        inputEl.style.height = Math.min(inputEl.scrollHeight, 160) + "px";
+
+        const modSelect = document.getElementById("select-modality");
+        if (modSelect) modSelect.value = (handoff && handoff.modality) || "symbolic_logic";
+        const domSelect = document.getElementById("select-domain");
+        if (domSelect) domSelect.value = (handoff && handoff.domain) || "logic";
+
+        const banner = document.getElementById("premise-factory-banner");
+        if (banner) banner.classList.remove("hidden");
+
+        saveChatState(true);
+        inputEl.focus();
+
+        if (window.history && window.history.replaceState) {
+          window.history.replaceState({}, document.title, "/chat");
+        }
+      }
+    }
+
+    function resetChat() {
+      if (chatSaveTimer) {
+        clearTimeout(chatSaveTimer);
+        chatSaveTimer = null;
+      }
+      try {
+        localStorage.removeItem(CHAT_STORAGE_KEY);
+        localStorage.removeItem("premise_factory_pending_prompt");
+      } catch (e) {}
+
+      fetch("/api/ui-state/chat", { method: "DELETE", keepalive: true }).catch(() => {});
+      fetch("/api/ui-state/chat_handoff", { method: "DELETE", keepalive: true }).catch(() => {});
+
+      chatHistory = [];
+      lastSavedAt = 0;
+      const chatMessages = document.getElementById("chat-messages");
+      chatMessages.innerHTML = initialWelcomeHtml;
+
+      const inputEl = document.getElementById("user-input");
+      inputEl.value = "";
+      inputEl.style.height = "";
+      document.getElementById("select-modality").value = "auto";
+      document.getElementById("select-domain").value = "general";
+
+      const banner = document.getElementById("premise-factory-banner");
+      if (banner) banner.classList.add("hidden");
+      inputEl.focus();
+    }
+
     function loadSample(key) {
       const s = sampleQuestions[key];
       if (!s) return;
       document.getElementById("user-input").value = s.text;
       document.getElementById("select-modality").value = s.type;
       document.getElementById("select-domain").value = s.domain;
+      saveChatState(true);
       document.getElementById("user-input").focus();
     }
 
@@ -548,6 +808,17 @@
         sendInquiry();
       }
     });
+
+    document.getElementById("user-input").addEventListener("input", () => saveChatState(false));
+    document.getElementById("select-modality").addEventListener("change", () => saveChatState(true));
+    document.getElementById("select-domain").addEventListener("change", () => saveChatState(true));
+    window.addEventListener("beforeunload", () => saveChatState(true));
+    window.addEventListener("pagehide", () => saveChatState(true));
+    window.addEventListener("pageshow", (e) => {
+      if (e.persisted) hydrateChatAndHandoff();
+    });
+
+    hydrateChatAndHandoff();
 
     async function sendInquiry() {
       const inputEl = document.getElementById("user-input");
@@ -559,15 +830,13 @@
       const sendBtn = document.getElementById("btn-send");
       const chatMessages = document.getElementById("chat-messages");
 
-      // Hide welcome card if present
-      const welcome = document.getElementById("welcome-card");
-      if (welcome) welcome.remove();
+      // Append User Message & persist immediately
+      appendUserBubble(question);
+      chatHistory.push({ role: "user", text: question });
 
-      // Append User Message
-      const userBubble = document.createElement("div");
-      userBubble.className = "msg-user";
-      userBubble.textContent = question;
-      chatMessages.appendChild(userBubble);
+      // Hide Premise Factory handoff banner once submitted
+      const pfBanner = document.getElementById("premise-factory-banner");
+      if (pfBanner) pfBanner.classList.add("hidden");
 
       // Append Loading Assistant Card
       const assistantCard = document.createElement("div");
@@ -584,10 +853,12 @@
       chatMessages.appendChild(assistantCard);
       chatMessages.scrollTop = chatMessages.scrollHeight;
 
-      // Disable button
+      // Disable button & clear draft
       sendBtn.disabled = true;
       sendBtn.innerHTML = `<span>⏳</span> Solving...`;
       inputEl.value = "";
+      inputEl.style.height = "";
+      saveChatState(true);
 
       try {
         const resp = await fetch("/api/chat/solve", {
@@ -604,23 +875,19 @@
         const data = await resp.json();
 
         if (data.status === "error") {
-          assistantCard.innerHTML = `
-            <div class="assistant-card-header">
-              <span class="modality-badge" style="border-color: var(--accent-red); color: var(--accent-red);">❌ Error</span>
-            </div>
-            <div style="color: var(--accent-red); font-size: 0.9rem;">${escapeHtml(data.error || "Unknown inference error")}</div>
-          `;
+          const errMsg = data.error || "Unknown inference error";
+          renderAssistantError(assistantCard, "Error", errMsg);
+          chatHistory.push({ role: "assistant", status: "error", errorLabel: "Error", error: errMsg });
         } else {
           renderAssistantResponse(assistantCard, data);
+          chatHistory.push({ role: "assistant", status: "success", data: data });
         }
       } catch (err) {
-        assistantCard.innerHTML = `
-          <div class="assistant-card-header">
-            <span class="modality-badge" style="border-color: var(--accent-red); color: var(--accent-red);">❌ Connection Error</span>
-          </div>
-          <div style="color: var(--accent-red); font-size: 0.9rem;">Failed to connect to Mission Control API: ${escapeHtml(err.message)}</div>
-        `;
+        const errMsg = `Failed to connect to Mission Control API: ${err.message}`;
+        renderAssistantError(assistantCard, "Connection Error", errMsg);
+        chatHistory.push({ role: "assistant", status: "error", errorLabel: "Connection Error", error: errMsg });
       } finally {
+        saveChatState(true);
         sendBtn.disabled = false;
         sendBtn.innerHTML = `<span>🚀</span> Solve`;
         chatMessages.scrollTop = chatMessages.scrollHeight;

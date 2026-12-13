@@ -137,16 +137,16 @@ As your engine runs cycles locally, `evolution/model_evolver.py` will automatica
 
 ---
 
-## VI. Mission Control Dashboard & Cognitive Chat Interface
+## VI. Web Interfaces: Mission Control, Cognitive Chat & Premise Factory
 
-The FastAPI + Uvicorn server (`web/server.py`) serves two live web interfaces on **`http://127.0.0.1:3080`**:
+The FastAPI + Uvicorn server (`web/server.py`) serves three interconnected web interfaces on **`http://127.0.0.1:3080`** with **dual client + server UI state persistence** (`localStorage` + `/api/ui-state/*`) and no-cache headers—so navigating freely between Mission Control, Cognitive Chat, and Premise Factory keeps your previous inputs, conversations, and extracted results intact until you explicitly click **Reset**.
 
 ### 1. Mission Control Dashboard (`http://127.0.0.1:3080`)
 - **Live Loop Controls**: `Start Loop`, `Pause`, `Step Once`, `Reset Cycle`, and **`Reset Metrics`** (backs up telemetry and establishes a clean baseline).
 - **6-Agent Pipeline Visualizer**: Real-time highlight of the active agent in the cognitive loop.
 - **Agent Dialogue Stream & Verification Inspector**: Inspect live premises, SymPy SAT proofs, hints, reflections, and homeostat adjustments.
 - **Scorecard & Model Evolution Panel**: Live accuracy, attempt counts, per-modality / per-domain breakdowns, active tools, and generation progress.
-- **Multi-Provider LLM Switcher & Tweaks Modal**: Switch live between **Simulated (SymPy Offline)**, **Ollama (Local/Remote)**, **OpenAI**, and **Custom OpenAI-Compatible** endpoints, plus adjust step interval, retries, complexity bounds, and active domains.
+- **Multi-Provider LLM Switcher & Tweaks Modal**: Switch live between **Simulated (SymPy Offline)**, **Ollama (Local/Remote)**, **OpenAI**, **Anthropic Claude**, and **Custom OpenAI-Compatible** endpoints, plus adjust step interval, retries, complexity bounds, and active domains.
 
 ### 2. Interactive Cognitive Chat (`http://127.0.0.1:3080/chat`)
 Powered by `llm/chat_solver.py` and `/api/chat/solve`:
@@ -155,7 +155,53 @@ Powered by `llm/chat_solver.py` and `/api/chat/solve`:
   1. **Modality & Rationale Banner** explaining why the framework was selected.
   2. **Expandable `<think>` Deliberation Trace** showing internal reasoning.
   3. **Numbered `[FORMAL REASONING: <TYPE>]` Derivation** + highlighted **Verified Conclusion**.
+- **Premise Factory Integration & Persistent History**: Includes **🏭 Go to Premise Factory** navigation buttons (header + sidebar), automatically hydrates premises sent from Premise Factory with `symbolic_logic` pre-selected, preserves conversation history across page switches, and provides a **🔄 Reset Chat** button to start fresh.
 - **1-Click Test Scenarios** for Counterfactuals, Diagnostic Abduction, Symbolic Logic, Teleo-Abduction, and Ethical Deduction.
+
+### 3. Premise Factory (`http://127.0.0.1:3080/premise-factory`)
+An **Irving Copi Symbolic Logic workbench** (`premise_factory/`) that converts raw prose, documents, or web articles into canonical logical premises, algebraic Copi/AST symbolic forms, $2^n$ truth tables, and automated 19-rule natural deduction proofs.
+
+#### Multi-Source Context-Preserving Input (Layer 1)
+- **📝 Text Input**: Paste paragraphs, essays, legal/scientific arguments, or syllogisms (with 1-click presets for Socrates, Multi-Argument Chains, Copi 19-Rule Proofs, and Invalid Fallacies).
+- **📄 File Upload**: Drag-and-drop or browse `.pdf`, `.docx`, `.txt`, `.md`, `.html`, `.rtf`, `.json`, or `.csv` files (up to 12 MB). Preserves headings, sections, paragraphs, lists, quotes, and tables using BeautifulSoup4 + `lxml`, `python-docx` (with built-in OOXML fallback), and a prioritized PDF cascade (`PyMuPDF` → `pdfplumber` → `pypdf` → built-in stream fallback).
+- **🌐 URL Fetch**: Fetches remote web pages or documents, strips boilerplate navigation/scripts, and preserves document hierarchy.
+
+#### Multi-Layer Extraction & Consistent Entity Registry (Layer 2)
+- Strips rhetorical hedging/filler and simplifies statements into clean simple or compound logical English:
+  > *Input:* `"As far as we know, every human is mortal. We know that Socrates is a human. And so, Socrates is definitely mortal."`  
+  > *Premises Output:* `All humans are mortals.` / `Socrates is human.` / `Therefore, Socrates is mortal.`
+- Maintains **one consistent document-wide Entity & Symbol Registry** (predicates like `H(x)`, `M(x)`, constants like `s`, and propositional variables `P`, `Q`, `R`, …) so identical entities and propositions always map to the exact same symbol across multiple sub-arguments and chained final conclusions.
+- Supports three selectable extraction engines: **Deterministic Copi Rules (Instant/Offline)**, **Auto (LLM + Copi AST Verification)**, and **LLM Deep Extraction**.
+
+#### Two Primary Outputs & Chat Handoff
+1. **Output 1 — Logical Premises (Simplified Text)**: Editable canonical premises and conclusions with **💬 Send Premises to Chat** and **📐 Send Premises + Symbols to Chat** buttons that open `/chat` pre-loaded with your premises while keeping Premise Factory's state intact when you return.
+2. **Output 2 — Algebraic Symbols (Copi & AST)**: Synchronized views for **Combined**, **Copi (`~ • ∨ ⊃ ≡ (x) (∃x)`)**, **AST S-Expressions**, and **Normalized ASCII Tokens**, plus live entity-legend chips:
+
+| Copi Symbol | Logical Meaning | Normalized ASCII Token | AST Node Format |
+| :---: | :--- | :---: | :--- |
+| `~` | Negation | `NOT` | `(NOT p)` |
+| `•` | Conjunction | `AND` | `(AND p q)` |
+| `∨` | Disjunction | `OR` | `(OR p q)` |
+| `⊃` | Material Conditional | `IMP` | `(IMP p q)` |
+| `≡` | Material Biconditional | `IFF` | `(IFF p q)` |
+| `(x)` | Universal Quantifier | `FORALL` | `(FORALL x (P x))` |
+| `(∃x)` | Existential Quantifier | `EXISTS` | `(EXISTS x (P x))` |
+
+#### Irving Copi Truth Tables, 19-Rule Proofs & Interactive Sandbox (Layer 3)
+- **$2^n$ Truth Table Validity Tester**: Evaluates every truth-value combination per argument (and across end-to-end chained document conclusions), highlights **Critical / Premise Rows** (all premises True) and **Counterexample Rows** (all premises True, conclusion False), instantiates quantifiers over active domain constants, and cross-checks large formulas with SymPy SAT.
+- **Automated Proof Engine & Interactive 19-Rule Sandbox**:
+  - **Part A — Rules of Inference (Top-Level Forward-Chaining)**: `1. MP`, `2. MT`, `3. HS`, `4. DS`, `5. CD`, `6. DD` & `6b. Abs`, `7. Simp`, `8. Conj`, target-constrained `9. Add`, plus Universal Instantiation (`UI`).
+  - **Part B — Rules of Replacement (Bidirectional Sub-Tree AST Rewrites)**: `10. DeM`, `11. Com`, `12. Assoc`, `13. Dist`, `14. DN`, `15. Trans`, `16. Impl`, `17. Equiv`, `18. Exp`, `19. Taut`.
+- **Multi-Layer Pipeline Inspector & Reset**: Inspect Layer 1 document blocks, Layer 2 raw-to-simplified transformations, and Layer 3 argument dependency graphs, or click **🔄 Reset Page** to clear saved state.
+
+#### Premise Factory API Endpoints
+- `GET /premise-factory` — Serves the Premise Factory web UI.
+- `POST /api/premise-factory/analyze` — Runs the 3-layer extraction pipeline on raw text or a URL.
+- `POST /api/premise-factory/analyze-file` — Multipart file upload extraction and analysis.
+- `POST /api/premise-factory/evaluate-symbolic` — Direct truth-table & 19-rule proof evaluation for custom Copi/AST formulas.
+- `POST /api/premise-factory/apply-rule` — Interactive Part A inference stepper and Part B AST replacement rewriter.
+- `GET /api/premise-factory/rules` — Returns the complete Copi symbol table and 19-rule reference catalog.
+- `GET / POST / DELETE /api/ui-state/{chat|premise_factory|chat_handoff}` — Cross-page persistent UI session state.
 
 ---
 
@@ -177,6 +223,8 @@ python -m venv .venv
 source .venv/bin/activate
 
 pip install -r requirements.txt
+# Optional — for complex/multi-column PDF and native .docx layout extraction in Premise Factory:
+# pip install pypdf pymupdf python-docx
 ```
 
 ### 2. Configure Environment
@@ -193,7 +241,7 @@ ollama pull deepseek-r1:14b
 ollama create mind-reasoner -f ./evolution/Modelfile.example
 ```
 
-### 4. Launch Mission Control & Cognitive Chat
+### 4. Launch Mission Control, Cognitive Chat & Premise Factory
 - **Windows (Batch):** `start_dashboard.bat`
 - **Windows (PowerShell):** `.\start_dashboard.ps1`
 - **Cross-Platform / Direct:**
@@ -203,14 +251,18 @@ ollama create mind-reasoner -f ./evolution/Modelfile.example
 Open:
 - **Mission Control Dashboard:** `http://127.0.0.1:3080`
 - **Cognitive Chat Interface:** `http://127.0.0.1:3080/chat`
+- **Premise Factory Workbench:** `http://127.0.0.1:3080/premise-factory`
 
-### 5. Headless / Single-Step CLI Execution
+### 5. Headless CLI Execution & Verification Tests
 ```bash
 # Execute a single cognitive step via the 6-agent state machine:
 python cycle_manager.py
 
 # Or inspect database metrics in the terminal:
 python status_dashboard.py
+
+# Run the Premise Factory & Irving Copi Symbolic Logic test suite:
+python premise_factory/test_premise_factory.py
 ```
 
 ---
@@ -256,10 +308,19 @@ reasoning_engine/
 │   └── reasoning_evolution.py  # Symbolic longitudinal performance logger
 ├── db/
 │   └── connect.py              # MySQL primary + automatic SQLite fallback
+├── premise_factory/            # Premise Factory (Irving Copi Symbolic Logic Workbench)
+│   ├── text_extractor.py       # Layer 1: Context-preserving text, PDF/DOCX/HTML & URL extractor
+│   ├── pipeline.py             # Layer 2: Premise simplification, entity registry & argument chaining
+│   ├── copi_engine.py          # Layer 3: Copi AST parser, 19 Rules engine & 2^n truth tables
+│   ├── router.py               # FastAPI router for /premise-factory & /api/premise-factory/*
+│   ├── index.html              # Premise Factory UI workbench
+│   ├── premise_factory.css     # Workbench styling (extends Mission Control theme)
+│   ├── premise_factory.js      # Interactive client, Chat handoff & persistent UI state
+│   └── test_premise_factory.py # Unit & FastAPI integration test suite
 ├── web/                        # Mission Control & Cognitive Chat UI
-│   ├── server.py               # FastAPI + Uvicorn backend API
+│   ├── server.py               # FastAPI + Uvicorn backend API & persistent UI state store
 │   ├── index.html              # Mission Control dashboard
-│   ├── chat.html               # Interactive Cognitive Chat UI
+│   ├── chat.html               # Interactive Cognitive Chat UI (linked to Premise Factory)
 │   ├── dashboard.js            # Live telemetry & modal controllers
 │   └── style.css               # Mission Control dark theme
 ├── datasets/                   # Distillation scripts (JSONL outputs gitignored)

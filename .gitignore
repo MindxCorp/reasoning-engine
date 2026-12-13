@@ -16,10 +16,11 @@ env/
 .pytest_cache/
 .mypy_cache/
 
-# Local databases & SQL dumps
+# Local databases, UI session state & SQL dumps
 db/*.db
 db/*.sqlite
 db/*.sqlite3
+db/ui_state.json
 *.sqlite
 *.sqlite3
 *.sql

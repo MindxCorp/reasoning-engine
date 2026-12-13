@@ -22,7 +22,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from fastapi import FastAPI, BackgroundTasks, Body
+from fastapi import FastAPI, BackgroundTasks, Body, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -45,6 +45,25 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def disable_ui_caching(request: Request, call_next):
+    """Prevent stale browser caching of HTML/JS/CSS pages across navigation."""
+    response = await call_next(request)
+    path = request.url.path.lower()
+    ctype = (response.headers.get("content-type") or "").lower()
+    if (
+        path in ("/", "/chat", "/premise-factory", "/premise_factory")
+        or path.endswith((".html", ".js", ".css"))
+        or "text/html" in ctype
+        or "javascript" in ctype
+        or "text/css" in ctype
+    ):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
 
 # Global loop controller state
 class LoopController:
@@ -404,6 +423,69 @@ def solve_chat_problem(payload: Dict[str, Any] = Body(...)):
         model=model
     )
     return result
+
+
+# --- Persistent UI Page State (Survives Navigation Across /, /chat, /premise-factory) ---
+UI_STATE_FILE = ROOT_DIR / "db" / "ui_state.json"
+_UI_STATE_LOCK = threading.Lock()
+_ALLOWED_UI_STATE_KEYS = {"chat", "premise_factory", "chat_handoff"}
+
+
+def _load_ui_state_store() -> Dict[str, Any]:
+    if UI_STATE_FILE.exists():
+        try:
+            with open(UI_STATE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+    return {}
+
+
+def _save_ui_state_store(store: Dict[str, Any]) -> None:
+    try:
+        UI_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(UI_STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(store, f, ensure_ascii=False)
+    except Exception as e:
+        print(f"[DashboardServer] ⚠️ Failed saving UI state: {e}")
+
+
+@app.get("/api/ui-state/{page_key}")
+def get_ui_state(page_key: str):
+    if page_key not in _ALLOWED_UI_STATE_KEYS:
+        return JSONResponse(status_code=400, content={"error": "Unsupported state key."})
+    with _UI_STATE_LOCK:
+        store = _load_ui_state_store()
+        return {"page": page_key, "state": store.get(page_key)}
+
+
+@app.post("/api/ui-state/{page_key}")
+def save_ui_state(page_key: str, payload: Dict[str, Any] = Body(...)):
+    if page_key not in _ALLOWED_UI_STATE_KEYS:
+        return JSONResponse(status_code=400, content={"error": "Unsupported state key."})
+    with _UI_STATE_LOCK:
+        store = _load_ui_state_store()
+        store[page_key] = payload
+        _save_ui_state_store(store)
+    return {"status": "saved", "page": page_key}
+
+
+@app.delete("/api/ui-state/{page_key}")
+def delete_ui_state(page_key: str):
+    if page_key not in _ALLOWED_UI_STATE_KEYS:
+        return JSONResponse(status_code=400, content={"error": "Unsupported state key."})
+    with _UI_STATE_LOCK:
+        store = _load_ui_state_store()
+        store.pop(page_key, None)
+        _save_ui_state_store(store)
+    return {"status": "cleared", "page": page_key}
+
+
+# --- Premise Factory Routes ---
+from premise_factory.router import router as premise_factory_router
+app.include_router(premise_factory_router)
 
 
 # --- Static UI Mount ---
