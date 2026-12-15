@@ -58,7 +58,7 @@ def serve_premise_factory_js():
 
 @router.get("/api/premise-factory/rules")
 def get_rules_catalog():
-    """Returns the complete Irving Copi symbol table & 19 Rules (Part A + Part B)."""
+    """Returns the complete Copi symbol table & 19 Rules (Part A + Part B)."""
     return get_copi_reference_catalog()
 
 
@@ -170,7 +170,7 @@ def evaluate_symbolic_argument(payload: Dict[str, Any] = Body(...)):
     """
     Parses user-edited Copi/AST symbolic formulas directly and computes:
     - Canonical Copi, AST, and Normalized ASCII representations
-    - Irving Copi 2^n Truth Table validity test
+    - Copi 2^n Truth Table validity test
     - 19-Rule Automated Forward-Chaining Copi Proof
     """
     premises_raw: List[str] = [str(p).strip() for p in (payload.get("premises") or []) if str(p).strip()]

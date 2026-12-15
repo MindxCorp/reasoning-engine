@@ -12,7 +12,7 @@ Architecture:
         and atomic propositions ALWAYS map to the exact same symbol across all
         arguments and chained conclusions in the document.
 - Layer 3 (Symbolic Formalization & Verification):
-    3a. Irving Copi symbolic form (~, •, ∨, ⊃, ≡, (x), (∃x)), normalized ASCII tokens,
+    3a. Copi symbolic form (~, •, ∨, ⊃, ≡, (x), (∃x)), normalized ASCII tokens,
         and S-expression AST nodes via `copi_engine`.
     3b. Multi-argument & chained final conclusion detection.
     3c. Per-argument and chained 2^n Copi Truth Table validity check + 19-Rule Proof.
@@ -882,7 +882,7 @@ def _run_deterministic_pipeline(extraction: DocumentExtraction) -> Dict[str, Any
 # 5. Optional LLM Deep Semantic Extraction (with Strict Copi AST Validation)
 # =============================================================================
 
-_LLM_EXTRACTION_SYSTEM_PROMPT = """You are the Premise Factory Symbolic Logic Extractor, trained in Irving Copi's Symbolic Logic.
+_LLM_EXTRACTION_SYSTEM_PROMPT = """You are the Premise Factory Symbolic Logic Extractor, trained in Copi's Symbolic Logic.
 Your task is to analyze raw text blocks and perform a 3-layer extraction:
 1. Extract raw logical claims while discarding rhetorical hedges, filler words, and non-argumentative commentary.
 2. Simplify each statement into crisp, canonical logical English (simple or compound form).
@@ -892,7 +892,7 @@ Your task is to analyze raw text blocks and perform a 3-layer extraction:
      Conclusion: "Socrates is mortal."
 3. Maintain ONE consistent document-wide symbol table across ALL arguments and conclusions in the document.
    The same entity, predicate, or proposition MUST ALWAYS receive the exact same symbol everywhere.
-4. Translate every premise and conclusion into strict Irving Copi AST S-expression format:
+4. Translate every premise and conclusion into strict Copi AST S-expression format:
    - Negation (~):              (NOT p)
    - Conjunction (•):           (AND p q)
    - Disjunction (∨):           (OR p q)
@@ -1100,7 +1100,7 @@ def _format_symbolic_output(registry: List[Dict[str, str]], arguments: List[Dict
     """
     Formats Output Box 2 in three synchronized algebraic views:
     - combined: Symbol Legend + Copi Symbolic Form + AST Node Form
-    - copi_only: Pure Irving Copi symbolic form (~, •, ∨, ⊃, ≡, (x), (∃x), ∴)
+    - copi_only: Pure Copi symbolic form (~, •, ∨, ⊃, ≡, (x), (∃x), ∴)
     - ast_only: Pure S-Expression AST Node form ((NOT p), (AND p q), ...)
     - ascii_only: Normalized ASCII Token form (NOT, AND, OR, IMP, IFF, FORALL, EXISTS)
     """

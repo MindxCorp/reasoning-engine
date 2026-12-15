@@ -1,6 +1,6 @@
 # premise_factory/copi_engine.py
 """
-Layer 3: Irving Copi Symbolic Logic AST, 19 Rules Engine, and Truth Table Evaluator.
+Layer 3: Copi Symbolic Logic AST, 19 Rules Engine, and Truth Table Evaluator.
 
 Implements:
 - Canonical AST node model supporting propositional & first-order predicate logic:
@@ -36,7 +36,7 @@ Implements:
     17. Equiv (Material Equivalence)
     18. Exp   (Exportation)
     19. Taut  (Tautology)
-- Irving Copi 2^n Truth Table Validity Tester (with Critical/Premise Row highlighting,
+- Copi 2^n Truth Table Validity Tester (with Critical/Premise Row highlighting,
   counterexample extraction, predicate ground instantiation, and SymPy SAT cross-check).
 """
 
@@ -57,7 +57,7 @@ from sympy.logic.inference import satisfiable
 # =============================================================================
 
 class Formula:
-    """Base class for all Irving Copi symbolic logic AST nodes."""
+    """Base class for all Copi symbolic logic AST nodes."""
 
     def to_ast(self) -> str:
         raise NotImplementedError
@@ -891,7 +891,7 @@ def derive_copi_proof(
     max_derived_lines: int = 45,
 ) -> Dict[str, Any]:
     """
-    Runs a bounded forward-chaining natural deduction search using Irving Copi's
+    Runs a bounded forward-chaining natural deduction search using Copi's
     19 Rules (Part A Rules of Inference + Part B Rules of Replacement + UI).
     Prunes unused intermediate steps so the returned proof is minimal and readable.
     """
@@ -1063,7 +1063,7 @@ def derive_copi_proof(
 
 
 # =============================================================================
-# 7. Irving Copi 2^n Truth Table Validity Tester (with SymPy SAT Cross-Check)
+# 7. Copi 2^n Truth Table Validity Tester (with SymPy SAT Cross-Check)
 # =============================================================================
 
 def _ground_quantified_formulas(
@@ -1153,7 +1153,7 @@ def build_truth_table(
     max_vars_full_table: int = 7,
 ) -> Dict[str, Any]:
     """
-    Constructs an Irving Copi-style truth table mapping every truth-value combination
+    Constructs an Copi-style truth table mapping every truth-value combination
     (2^n rows for n variables), evaluating each premise alongside the conclusion,
     highlighting critical (all-premises-true) rows, and identifying any counterexamples.
     """
@@ -1188,7 +1188,7 @@ def build_truth_table(
     truncated = False
 
     if n_vars <= max_vars_full_table:
-        # Irving Copi standard ordering: True before False (T, T, ... down to F, F, ...)
+        # Copi standard ordering: True before False (T, T, ... down to F, F, ...)
         for row_idx, combo in enumerate(itertools.product([True, False], repeat=n_vars), start=1):
             val_map = dict(zip(atoms, combo))
             prem_vals = [_eval_formula(p, val_map) for p in g_premises]

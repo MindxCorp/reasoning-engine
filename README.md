@@ -159,7 +159,7 @@ Powered by `llm/chat_solver.py` and `/api/chat/solve`:
 - **1-Click Test Scenarios** for Counterfactuals, Diagnostic Abduction, Symbolic Logic, Teleo-Abduction, and Ethical Deduction.
 
 ### 3. Premise Factory (`http://127.0.0.1:3080/premise-factory`)
-An **Irving Copi Symbolic Logic workbench** (`premise_factory/`) that converts raw prose, documents, or web articles into canonical logical premises, algebraic Copi/AST symbolic forms, $2^n$ truth tables, and automated 19-rule natural deduction proofs.
+An **Copi Symbolic Logic workbench** (`premise_factory/`) that converts raw prose, documents, or web articles into canonical logical premises, algebraic Copi/AST symbolic forms, $2^n$ truth tables, and automated 19-rule natural deduction proofs.
 
 #### Multi-Source Context-Preserving Input (Layer 1)
 - **📝 Text Input**: Paste paragraphs, essays, legal/scientific arguments, or syllogisms (with 1-click presets for Socrates, Multi-Argument Chains, Copi 19-Rule Proofs, and Invalid Fallacies).
@@ -187,7 +187,7 @@ An **Irving Copi Symbolic Logic workbench** (`premise_factory/`) that converts r
 | `(x)` | Universal Quantifier | `FORALL` | `(FORALL x (P x))` |
 | `(∃x)` | Existential Quantifier | `EXISTS` | `(EXISTS x (P x))` |
 
-#### Irving Copi Truth Tables, 19-Rule Proofs & Interactive Sandbox (Layer 3)
+#### Copi Truth Tables, 19-Rule Proofs & Interactive Sandbox (Layer 3)
 - **$2^n$ Truth Table Validity Tester**: Evaluates every truth-value combination per argument (and across end-to-end chained document conclusions), highlights **Critical / Premise Rows** (all premises True) and **Counterexample Rows** (all premises True, conclusion False), instantiates quantifiers over active domain constants, and cross-checks large formulas with SymPy SAT.
 - **Automated Proof Engine & Interactive 19-Rule Sandbox**:
   - **Part A — Rules of Inference (Top-Level Forward-Chaining)**: `1. MP`, `2. MT`, `3. HS`, `4. DS`, `5. CD`, `6. DD` & `6b. Abs`, `7. Simp`, `8. Conj`, target-constrained `9. Add`, plus Universal Instantiation (`UI`).
@@ -261,7 +261,7 @@ python cycle_manager.py
 # Or inspect database metrics in the terminal:
 python status_dashboard.py
 
-# Run the Premise Factory & Irving Copi Symbolic Logic test suite:
+# Run the Premise Factory & Copi Symbolic Logic test suite:
 python premise_factory/test_premise_factory.py
 ```
 
@@ -308,7 +308,7 @@ reasoning_engine/
 │   └── reasoning_evolution.py  # Symbolic longitudinal performance logger
 ├── db/
 │   └── connect.py              # MySQL primary + automatic SQLite fallback
-├── premise_factory/            # Premise Factory (Irving Copi Symbolic Logic Workbench)
+├── premise_factory/            # Premise Factory (Copi Symbolic Logic Workbench)
 │   ├── text_extractor.py       # Layer 1: Context-preserving text, PDF/DOCX/HTML & URL extractor
 │   ├── pipeline.py             # Layer 2: Premise simplification, entity registry & argument chaining
 │   ├── copi_engine.py          # Layer 3: Copi AST parser, 19 Rules engine & 2^n truth tables

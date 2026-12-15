@@ -320,9 +320,9 @@ function resetPremiseFactory() {
     `<span style="font-size: 0.78rem; color: var(--text-dim);">Entity symbol registry will appear after extraction.</span>`;
 
   document.getElementById("pf-truthtable-container").innerHTML =
-    `<p style="color: var(--text-muted); font-size: 0.88rem;">Extract premises above (or load one of the example arguments) to generate Irving Copi-style <strong>2<sup>n</sup></strong> truth tables with highlighted critical (all-premises-true) rows and validity verdicts.</p>`;
+    `<p style="color: var(--text-muted); font-size: 0.88rem;">Extract premises above (or load one of the example arguments) to generate Copi-style <strong>2<sup>n</sup></strong> truth tables with highlighted critical (all-premises-true) rows and validity verdicts.</p>`;
   document.getElementById("pf-proofs-container").innerHTML =
-    `<p style="color: var(--text-muted); font-size: 0.88rem;">Automated step-by-step Irving Copi derivations (using Part A Rules of Inference &amp; Part B Rules of Replacement) will appear here after extraction.</p>`;
+    `<p style="color: var(--text-muted); font-size: 0.88rem;">Automated step-by-step Copi derivations (using Part A Rules of Inference &amp; Part B Rules of Replacement) will appear here after extraction.</p>`;
   document.getElementById("pf-layers-container").innerHTML =
     `<p style="color: var(--text-muted); font-size: 0.88rem;">Run an extraction to inspect Layer 1 (Context-Preserving Document Blocks), Layer 2 (Raw-to-Simplified Statement Normalization &amp; Consistent Entity Mapping), and Layer 3 (Multi-Argument Chaining).</p>`;
 
@@ -565,11 +565,11 @@ async function sendToChat(includeSymbols = false) {
     const symText = document.getElementById("pf-output-symbolic").value.trim();
     if (symText) {
       payloadText =
-        `${premisesText}\n\nSymbolic Form (Irving Copi & AST):\n${symText}\n\n` +
-        `Evaluate the formal validity of this argument using truth tables and Irving Copi's 19 Rules of Inference and Replacement.`;
+        `${premisesText}\n\nSymbolic Form (Copi & AST):\n${symText}\n\n` +
+        `Evaluate the formal validity of this argument using truth tables and Copi's 19 Rules of Inference and Replacement.`;
     }
   } else {
-    payloadText = `${premisesText}\n\nEvaluate whether this argument is VALID or INVALID using Irving Copi's Symbolic Logic.`;
+    payloadText = `${premisesText}\n\nEvaluate whether this argument is VALID or INVALID using Copi's Symbolic Logic.`;
   }
 
   const handoffObj = {
@@ -610,7 +610,7 @@ function copyBox(elementId, btnEl) {
 }
 
 // =============================================================================
-// Render Irving Copi Truth Tables
+// Render Copi Truth Tables
 // =============================================================================
 
 function renderSingleTruthTableHtml(title, tt, subtitleHtml = "") {
@@ -969,7 +969,7 @@ function renderLayersInspector(data) {
 }
 
 // =============================================================================
-// Load Irving Copi Symbol & 19-Rule Reference Catalog
+// Load Copi Symbol & 19-Rule Reference Catalog
 // =============================================================================
 
 async function loadReferenceCatalog() {
@@ -1016,7 +1016,7 @@ async function loadReferenceCatalog() {
     container.innerHTML = `
       <div class="pf-arg-section">
         <div class="pf-arg-header">
-          <strong style="color:#fff;">Irving Copi Symbol Table &amp; AST Node Format</strong>
+          <strong style="color:#fff;">Copi Symbol Table &amp; AST Node Format</strong>
         </div>
         <div class="pf-table-wrap">
           <table class="pf-rule-table">

@@ -1,7 +1,7 @@
 # premise_factory/__init__.py
 """
 Premise Factory: Multi-layer context-preserving text extraction, logical premise
-simplification, and Irving Copi Symbolic Logic AST / 19-Rule / Truth Table engine.
+simplification, and Copi Symbolic Logic AST / 19-Rule / Truth Table engine.
 """
 
 from premise_factory.text_extractor import (
