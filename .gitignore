@@ -33,6 +33,7 @@ datasets/*.parquet
 
 # Runtime evolution state, auto-generated model artifacts, weights, and memory caches
 evolution/checkpoints/
+evolution/exports/
 evolution/generation_manifest.json
 evolution/Modelfile
 evolution/train_lora.py

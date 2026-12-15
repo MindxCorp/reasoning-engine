@@ -108,6 +108,9 @@ function initUI() {
 
   // Initialize LLM Selection & Setup Controls
   initLLMControls();
+
+  // Initialize Model Export Modal Controls
+  initExportControls();
 }
 
 function initLLMControls() {
@@ -640,4 +643,338 @@ function escapeHtml(text) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
+}
+
+// =============================================================================
+// Model Export Modal (Ollama / Hugging Face / GGUF)
+// =============================================================================
+
+let exportPollTimer = null;
+let exportEnvInfo = null;
+
+function initExportControls() {
+  const modal = document.getElementById("export-modal");
+  const btnHeader = document.getElementById("btn-export-model");
+  const btnCard = document.getElementById("btn-export-model-card");
+  const btnClose = document.getElementById("btn-close-export-modal");
+  const btnRefresh = document.getElementById("btn-refresh-export-info");
+  const btnRun = document.getElementById("btn-run-export");
+  const modeSelect = document.getElementById("export-mode-select");
+  const profileSelect = document.getElementById("export-profile-select");
+  const detectedSelect = document.getElementById("export-adapter-detected");
+
+  const openModal = () => {
+    if (!modal) return;
+    modal.classList.remove("hidden");
+    fetchExportInfo();
+  };
+
+  if (btnHeader) btnHeader.addEventListener("click", openModal);
+  if (btnCard) btnCard.addEventListener("click", openModal);
+  if (btnClose) {
+    btnClose.addEventListener("click", () => {
+      modal.classList.add("hidden");
+    });
+  }
+  if (btnRefresh) btnRefresh.addEventListener("click", fetchExportInfo);
+  if (btnRun) btnRun.addEventListener("click", startModelExport);
+
+  if (modeSelect) {
+    modeSelect.addEventListener("change", updateExportModeUI);
+  }
+  if (profileSelect) {
+    profileSelect.addEventListener("change", () => {
+      const prof = profileSelect.value;
+      const adapterInput = document.getElementById("export-adapter-path");
+      if (adapterInput) {
+        adapterInput.value = `./evolution/checkpoints/${prof}/final_adapter`;
+      }
+      if (exportEnvInfo) {
+        const nameInput = document.getElementById("export-name-input");
+        if (nameInput) {
+          nameInput.value = `mind-reasoner-gen-${exportEnvInfo.generation_number || 0}-${prof}`;
+        }
+      }
+    });
+  }
+  if (detectedSelect) {
+    detectedSelect.addEventListener("change", () => {
+      if (detectedSelect.value) {
+        document.getElementById("export-adapter-path").value = detectedSelect.value;
+      }
+    });
+  }
+  updateExportModeUI();
+}
+
+function updateExportModeUI() {
+  const mode = document.getElementById("export-mode-select")?.value || "bundle";
+  const ggufPanel = document.getElementById("export-gguf-panel");
+  const hint = document.getElementById("export-mode-hint");
+  if (ggufPanel) {
+    ggufPanel.classList.toggle("hidden", mode !== "full_gguf");
+  }
+  if (hint) {
+    if (mode === "bundle") {
+      hint.innerHTML =
+        "Creates a ready-to-push folder in <code>evolution/exports/</code> with aligned <code>Modelfile</code>, Hugging Face Model Card (<code>README.md</code>), LoRA adapter (if present), and push scripts. Works immediately without GPU or llama.cpp.";
+    } else if (mode === "merge_only") {
+      hint.innerHTML =
+        "Merges your trained PEFT LoRA adapter into the Hugging Face base model (<code>merge_and_unload()</code>) and saves standalone safetensors weights + HF/Ollama bundle. Requires <code>torch</code>, <code>transformers</code>, <code>peft</code>, and a trained checkpoint.";
+    } else {
+      hint.innerHTML =
+        "Full end-to-end pipeline: merges LoRA → converts to F16 GGUF via <code>llama.cpp</code> → quantizes (e.g. <code>Q4_K_M</code>) → writes standalone <code>FROM ./model.gguf</code> Modelfile &amp; Hugging Face Model Card.";
+    }
+  }
+}
+
+function fetchExportInfo() {
+  const strip = document.getElementById("export-readiness-strip");
+  if (strip) strip.innerHTML = `<span class="export-pill">⏳ Inspecting environment...</span>`;
+
+  fetch(`${API_BASE}/evolution/export/info`, { cache: "no-store" })
+    .then(res => res.json())
+    .then(info => {
+      exportEnvInfo = info;
+      renderExportReadiness(info);
+
+      const d = info.defaults || {};
+      const nameInput = document.getElementById("export-name-input");
+      if (nameInput && !nameInput.value) nameInput.value = d.export_name || "mind-reasoner-export";
+      const profSel = document.getElementById("export-profile-select");
+      if (profSel && d.profile) profSel.value = d.profile;
+      const adapterInput = document.getElementById("export-adapter-path");
+      if (adapterInput && !adapterInput.value) adapterInput.value = d.adapter_path || "";
+      const hfBase = document.getElementById("export-base-hf");
+      if (hfBase && d.base_model_hf) hfBase.value = d.base_model_hf;
+      const olBase = document.getElementById("export-base-ollama");
+      if (olBase && d.base_model_ollama) olBase.value = d.base_model_ollama;
+      const olTag = document.getElementById("export-ollama-tag");
+      if (olTag && !olTag.value && d.ollama_tag) olTag.value = d.ollama_tag;
+      const tempIn = document.getElementById("export-temp");
+      if (tempIn && d.temperature !== undefined) tempIn.value = d.temperature;
+
+      // Populate detected adapters dropdown if any checkpoints exist
+      const detSel = document.getElementById("export-adapter-detected");
+      if (detSel) {
+        const adapters = info.adapters || [];
+        if (adapters.length > 0) {
+          detSel.innerHTML =
+            `<option value="">Detected checkpoints (${adapters.length})...</option>` +
+            adapters
+              .map(a => `<option value="${escapeHtml(a.path)}">${escapeHtml(a.profile)} (${a.size_mb} MB)</option>`)
+              .join("");
+          detSel.classList.remove("hidden");
+        } else {
+          detSel.classList.add("hidden");
+        }
+      }
+
+      renderExportHistory(info.existing_exports || []);
+    })
+    .catch(err => {
+      if (strip) strip.innerHTML = `<span class="export-pill warn">⚠️ Failed to inspect export environment: ${escapeHtml(err.message)}</span>`;
+    });
+}
+
+function renderExportReadiness(info) {
+  const strip = document.getElementById("export-readiness-strip");
+  if (!strip) return;
+  const t = info.tools || {};
+  const pills = [
+    `<span class="export-pill ok">🧬 ${escapeHtml(info.generation || "Mind-Gen-0")} (${info.cot_dataset_samples || 0} CoT traces)</span>`,
+    info.has_trained_adapter
+      ? `<span class="export-pill ok">✅ LoRA Checkpoint Ready (${(info.adapters || []).length})</span>`
+      : `<span class="export-pill warn">⚠️ No LoRA Trained Yet (Bundle Mode Ready)</span>`,
+    t.torch && t.peft
+      ? `<span class="export-pill ok">✅ PyTorch/PEFT${t.cuda_available ? " (" + escapeHtml(t.gpu_name) + ")" : " (CPU)"}</span>`
+      : `<span class="export-pill warn">⚠️ PyTorch/PEFT Not Installed</span>`,
+    t.convert_hf_to_gguf && t.llama_quantize
+      ? `<span class="export-pill ok">✅ llama.cpp GGUF Tools</span>`
+      : `<span class="export-pill warn">⚠️ llama.cpp Not Found</span>`,
+    t.ollama_cli
+      ? `<span class="export-pill ok">✅ Ollama CLI</span>`
+      : `<span class="export-pill warn">⚠️ Ollama CLI Not on PATH</span>`,
+    t.has_hf_token
+      ? `<span class="export-pill ok">✅ HF Token Configured</span>`
+      : `<span class="export-pill">🔑 HF Token Optional</span>`,
+  ];
+  strip.innerHTML = pills.join("");
+}
+
+function renderExportHistory(exportsList) {
+  const box = document.getElementById("export-history-box");
+  const list = document.getElementById("export-history-list");
+  if (!box || !list) return;
+  if (!exportsList || exportsList.length === 0) {
+    box.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+  list.innerHTML = exportsList
+    .map(ex => {
+      const tags = [ex.mode];
+      if (ex.quantization) tags.push(ex.quantization);
+      if (ex.has_adapter) tags.push("LoRA");
+      if (ex.gguf_files && ex.gguf_files.length) tags.push("GGUF");
+      return `
+        <div class="export-history-item">
+          <div>
+            <strong style="color:#fff;">${escapeHtml(ex.name)}</strong>
+            <span style="color:var(--text-dim);margin-left:6px;">${escapeHtml(ex.path)}</span>
+          </div>
+          <span style="color:var(--accent-cyan);">${escapeHtml(tags.join(" • "))}</span>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function startModelExport() {
+  const btnRun = document.getElementById("btn-run-export");
+  const progBox = document.getElementById("export-progress-box");
+  const cmdBox = document.getElementById("export-commands-box");
+
+  const payload = {
+    export_mode: document.getElementById("export-mode-select").value,
+    profile: document.getElementById("export-profile-select").value,
+    export_name: document.getElementById("export-name-input").value.trim(),
+    adapter_path: document.getElementById("export-adapter-path").value.trim(),
+    base_model_hf: document.getElementById("export-base-hf").value.trim(),
+    base_model_ollama: document.getElementById("export-base-ollama").value.trim(),
+    quantization: document.getElementById("export-quant-select").value,
+    llama_cpp_dir: document.getElementById("export-llama-cpp-dir").value.trim(),
+    keep_f16_gguf: document.getElementById("export-keep-f16").checked,
+    temperature: parseFloat(document.getElementById("export-temp").value) || 0.2,
+    num_ctx: parseInt(document.getElementById("export-num-ctx").value) || 8192,
+    license_id: document.getElementById("export-license").value.trim() || "agpl-3.0",
+    ollama_tag: document.getElementById("export-ollama-tag").value.trim() || "mind-reasoner:latest",
+    hf_repo_id: document.getElementById("export-hf-repo").value.trim(),
+    fix_modelfile_adapter: document.getElementById("export-fix-modelfile").checked,
+    include_adapter: document.getElementById("export-include-adapter").checked,
+    include_dataset: document.getElementById("export-include-dataset").checked,
+    run_ollama_create: document.getElementById("export-ollama-create").checked,
+    push_to_ollama: document.getElementById("export-ollama-push").checked,
+    push_to_hf: document.getElementById("export-push-hf").checked,
+    hf_private: document.getElementById("export-hf-private").checked,
+  };
+
+  btnRun.disabled = true;
+  btnRun.innerText = "⏳ Exporting...";
+  if (progBox) progBox.classList.remove("hidden");
+  if (cmdBox) {
+    cmdBox.classList.add("hidden");
+    cmdBox.innerHTML = "";
+  }
+  document.getElementById("export-stage-label").innerText = "Starting export job...";
+  document.getElementById("export-pct-label").innerText = "5%";
+  document.getElementById("export-progress-bar").style.width = "5%";
+  document.getElementById("export-log-console").textContent = "Queued export job...\n";
+
+  fetch(`${API_BASE}/evolution/export/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+    .then(res => res.json())
+    .then(data => {
+      if (data.status === "error" || !data.job_id) {
+        btnRun.disabled = false;
+        btnRun.innerText = "📦 Start Export";
+        document.getElementById("export-stage-label").innerText = "❌ Failed to start export";
+        document.getElementById("export-log-console").textContent = data.error || "Unknown error";
+        return;
+      }
+      pollExportJob(data.job_id);
+    })
+    .catch(err => {
+      btnRun.disabled = false;
+      btnRun.innerText = "📦 Start Export";
+      document.getElementById("export-stage-label").innerText = "❌ Request error";
+      document.getElementById("export-log-console").textContent = err.message;
+    });
+}
+
+function pollExportJob(jobId) {
+  if (exportPollTimer) clearInterval(exportPollTimer);
+  const btnRun = document.getElementById("btn-run-export");
+
+  const checkOnce = () => {
+    fetch(`${API_BASE}/evolution/export/status/${jobId}`, { cache: "no-store" })
+      .then(res => res.json())
+      .then(job => {
+        const pct = job.progress || 0;
+        document.getElementById("export-pct-label").innerText = `${pct}%`;
+        document.getElementById("export-progress-bar").style.width = `${pct}%`;
+
+        const logEl = document.getElementById("export-log-console");
+        if (Array.isArray(job.logs)) {
+          logEl.textContent = job.logs.join("\n");
+          logEl.scrollTop = logEl.scrollHeight;
+        }
+
+        if (job.status === "completed") {
+          clearInterval(exportPollTimer);
+          exportPollTimer = null;
+          btnRun.disabled = false;
+          btnRun.innerText = "📦 Start Export";
+          const res = job.result || {};
+          document.getElementById("export-stage-label").innerText = `✅ Export Complete: ${res.bundle_dir || ""}`;
+          renderExportCommands(res);
+          if (job.existing_exports) renderExportHistory(job.existing_exports);
+        } else if (job.status === "failed") {
+          clearInterval(exportPollTimer);
+          exportPollTimer = null;
+          btnRun.disabled = false;
+          btnRun.innerText = "📦 Start Export";
+          document.getElementById("export-stage-label").innerText = `❌ Export Failed: ${job.error || "See logs"}`;
+        } else {
+          document.getElementById("export-stage-label").innerText = `⏳ Running (${job.stage || "working"})...`;
+        }
+      })
+      .catch(() => {});
+  };
+
+  checkOnce();
+  exportPollTimer = setInterval(checkOnce, 800);
+}
+
+function renderExportCommands(res) {
+  const cmdBox = document.getElementById("export-commands-box");
+  if (!cmdBox || !res || !res.commands) return;
+  const cmds = res.commands;
+  const rows = [
+    { label: "Create in Ollama", cmd: cmds.ollama_create },
+    { label: "Push to Ollama", cmd: cmds.ollama_push },
+    { label: "Upload to Hugging Face", cmd: cmds.hf_upload },
+  ];
+  if (res.manifest && res.manifest.gguf_file) {
+    rows.push({ label: "Run via HF in Ollama", cmd: cmds.ollama_run_hf });
+  }
+
+  cmdBox.innerHTML =
+    `<div style="font-size:0.76rem;color:var(--accent-green);font-weight:700;margin-bottom:6px;">Ready-to-Run Publish Commands (${escapeHtml(res.bundle_dir || "")}):</div>` +
+    rows
+      .map(
+        (r, i) => `
+        <div class="export-cmd-row">
+          <span style="font-size:0.72rem;color:var(--text-muted);min-width:135px;">${escapeHtml(r.label)}:</span>
+          <code class="export-cmd-code" id="exp-cmd-${i}">${escapeHtml(r.cmd)}</code>
+          <button class="btn-xs" onclick="copyExportCmd('exp-cmd-${i}', this)">📋 Copy</button>
+        </div>`
+      )
+      .join("");
+  cmdBox.classList.remove("hidden");
+}
+
+function copyExportCmd(id, btn) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  navigator.clipboard.writeText(el.textContent).then(() => {
+    const orig = btn.innerText;
+    btn.innerText = "✅";
+    setTimeout(() => {
+      btn.innerText = orig;
+    }, 1200);
+  });
 }

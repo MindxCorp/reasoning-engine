@@ -135,6 +135,35 @@ ollama create mind-reasoner -f ./evolution/Modelfile.example
 
 As your engine runs cycles locally, `evolution/model_evolver.py` will automatically generate your own `datasets/*.jsonl`, `memory/evolutionary_exemplars.json`, `evolution/Modelfile`, and `evolution/train_lora.py` (all gitignored).
 
+### 4. Exporting & Publishing Evolved Models (Ollama / Hugging Face / GGUF)
+Once you have evolved generations (and optionally trained a LoRA adapter via `python evolution/train_lora.py`), use the **📦 Export Model** popup on **Mission Control** (`http://127.0.0.1:3080`) or run `evolution/export_model.py` directly from the CLI to build a transferable bundle inside `evolution/exports/<export_name>/` (gitignored).
+
+#### Export Modes
+| Mode | What It Does | Requirements |
+| :--- | :--- | :--- |
+| **`bundle`** *(Default)* | Aligns `evolution/Modelfile` with `evolution/checkpoints/<profile>/final_adapter`, copies any trained LoRA adapter, and generates a ready-to-push folder containing `Modelfile`, Hugging Face Model Card (`README.md` with YAML frontmatter), `export_manifest.json`, `push_to_hub.py`, and `publish_commands.ps1` / `.sh`. | None — works immediately without GPU or `llama.cpp`. |
+| **`merge_only`** | Merges your trained PEFT LoRA weights into the Hugging Face base model (`merge_and_unload()`) into `merged_hf/` alongside the Ollama/HF bundle files. | Trained LoRA checkpoint + `torch`, `transformers`, `peft`. |
+| **`full_gguf`** | Merges LoRA → converts to F16 GGUF via `llama.cpp` (`convert_hf_to_gguf.py`) → quantizes via `llama-quantize` → writes a standalone `FROM ./<model>-<quant>.gguf` `Modelfile` and Hugging Face Model Card. | Trained LoRA checkpoint + `torch`/`transformers`/`peft` + `llama.cpp` (`LLAMA_CPP_DIR` or PATH). |
+
+#### Configurable Export Options (Mission Control Popup & CLI)
+- **Specialization Profile & Adapter Path**: Choose `reasoning`, `tools`, or `coding` (or pick any auto-detected checkpoint under `evolution/checkpoints/`). Automatically fixes the `ADAPTER` directive in `evolution/Modelfile`.
+- **Quantization & Runtime Parameters**: Select GGUF quantization (`Q4_K_M`, `Q5_K_M`, `Q6_K`, `Q8_0`, `F16`), optional `llama.cpp` path, keep/discard intermediate F16 GGUF, `temperature`, `num_ctx`, and Model Card `license`.
+- **Publishing Targets**: Optionally run `ollama create <tag>`, `ollama push <tag>`, include `fine_tune_cot.jsonl`, or upload directly to Hugging Face Hub (`hf_repo_id`, public or private, using `HF_API_TOKEN` / `HF_TOKEN` from `.env`).
+- **Distribution Note**: Multi-GB `.safetensors` and `.gguf` weights are gitignored and should be hosted on **Hugging Face Hub** (runnable directly in Ollama via `ollama run hf.co/<user>/<repo>:Q4_K_M`) or the **Ollama Registry** (`ollama push`), rather than pushed to GitHub git history.
+
+#### Export CLI & API Examples
+```bash
+# Inspect environment readiness (trained adapters, PyTorch/PEFT, llama.cpp, Ollama CLI, HF token):
+python evolution/export_model.py --inspect
+
+# Build a ready-to-push Ollama + Hugging Face bundle immediately:
+python evolution/export_model.py --mode bundle --profile reasoning --ollama-tag mind-reasoner:latest
+
+# Full standalone GGUF pipeline (after running `python evolution/train_lora.py`):
+python evolution/export_model.py --mode full_gguf --profile reasoning --quant Q4_K_M --ollama-create --hf-repo-id MindxCorp/mind-reasoner-14b-gguf
+```
+API endpoints exposed by `web/server.py`: `GET /api/evolution/export/info`, `POST /api/evolution/export/run`, and `GET /api/evolution/export/status/{job_id}`.
+
 ---
 
 ## VI. Web Interfaces: Mission Control, Cognitive Chat & Premise Factory
@@ -145,7 +174,7 @@ The FastAPI + Uvicorn server (`web/server.py`) serves three interconnected web i
 - **Live Loop Controls**: `Start Loop`, `Pause`, `Step Once`, `Reset Cycle`, and **`Reset Metrics`** (backs up telemetry and establishes a clean baseline).
 - **6-Agent Pipeline Visualizer**: Real-time highlight of the active agent in the cognitive loop.
 - **Agent Dialogue Stream & Verification Inspector**: Inspect live premises, SymPy SAT proofs, hints, reflections, and homeostat adjustments.
-- **Scorecard & Model Evolution Panel**: Live accuracy, attempt counts, per-modality / per-domain breakdowns, active tools, and generation progress.
+- **Scorecard & Model Evolution Panel**: Live accuracy, attempt counts, per-modality / per-domain breakdowns, active tools, generation progress, and a one-click **📦 Export Model** popup (also available in the top toolbar) for packaging Ollama / Hugging Face / GGUF bundles with live progress logs and copyable publish commands.
 - **Multi-Provider LLM Switcher & Tweaks Modal**: Switch live between **Simulated (SymPy Offline)**, **Ollama (Local/Remote)**, **OpenAI**, **Anthropic Claude**, and **Custom OpenAI-Compatible** endpoints, plus adjust step interval, retries, complexity bounds, and active domains.
 
 ### 2. Interactive Cognitive Chat (`http://127.0.0.1:3080/chat`)
@@ -159,7 +188,7 @@ Powered by `llm/chat_solver.py` and `/api/chat/solve`:
 - **1-Click Test Scenarios** for Counterfactuals, Diagnostic Abduction, Symbolic Logic, Teleo-Abduction, and Ethical Deduction.
 
 ### 3. Premise Factory (`http://127.0.0.1:3080/premise-factory`)
-An **Copi Symbolic Logic workbench** (`premise_factory/`) that converts raw prose, documents, or web articles into canonical logical premises, algebraic Copi/AST symbolic forms, $2^n$ truth tables, and automated 19-rule natural deduction proofs.
+A **Copi Symbolic Logic workbench** (`premise_factory/`) that converts raw prose, documents, or web articles into canonical logical premises, algebraic Copi/AST symbolic forms, $2^n$ truth tables, and automated 19-rule natural deduction proofs.
 
 #### Multi-Source Context-Preserving Input (Layer 1)
 - **📝 Text Input**: Paste paragraphs, essays, legal/scientific arguments, or syllogisms (with 1-click presets for Socrates, Multi-Argument Chains, Copi 19-Rule Proofs, and Invalid Fallacies).
@@ -300,9 +329,10 @@ reasoning_engine/
 │   └── sandbox_utils.py        # Safe AST/subprocess sandboxing
 ├── executor/
 │   └── triplet_executor.py     # Safe program/input/output triplet evaluator
-├── evolution/                  # Recursive model promotion & fine-tuning
+├── evolution/                  # Recursive model promotion, fine-tuning & export
 │   ├── model_evolver.py        # Generation tracking & local artifact generator
-│   └── Modelfile.example       # Starter Ollama template (local models gitignored)
+│   ├── export_model.py         # LoRA merge, GGUF conversion & HF/Ollama bundle exporter
+│   └── Modelfile.example       # Starter Ollama template (local models & exports gitignored)
 ├── memory/                     # Active in-context memory & evolution logs
 │   ├── evolutionary_memory.py  # Gold exemplar indexing & retrieval
 │   └── reasoning_evolution.py  # Symbolic longitudinal performance logger

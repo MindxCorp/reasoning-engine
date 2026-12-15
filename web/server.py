@@ -483,6 +483,67 @@ def delete_ui_state(page_key: str):
     return {"status": "cleared", "page": page_key}
 
 
+# --- Model Export & Packaging Endpoints (Ollama / Hugging Face / GGUF) ---
+from evolution.export_model import (
+    ExportConfig,
+    export_job_manager,
+    inspect_export_environment,
+    list_existing_exports,
+)
+
+
+@app.get("/api/evolution/export/info")
+def get_model_export_info():
+    """Inspect current generation, trained LoRA adapters, GGUF/Ollama/HF readiness, and past exports."""
+    return inspect_export_environment()
+
+
+@app.post("/api/evolution/export/run")
+def start_model_export(payload: Dict[str, Any] = Body(...)):
+    """Starts an asynchronous model export job (Bundle, LoRA Merge, or Full GGUF + Ollama/HF)."""
+    try:
+        cfg = ExportConfig(
+            export_mode=str(payload.get("export_mode") or "bundle"),
+            profile=str(payload.get("profile") or "reasoning"),
+            adapter_path=str(payload.get("adapter_path") or ""),
+            base_model_hf=str(payload.get("base_model_hf") or "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B"),
+            base_model_ollama=str(payload.get("base_model_ollama") or "deepseek-r1:14b"),
+            export_name=str(payload.get("export_name") or ""),
+            ollama_tag=str(payload.get("ollama_tag") or "mind-reasoner:latest"),
+            hf_repo_id=str(payload.get("hf_repo_id") or ""),
+            quantization=str(payload.get("quantization") or "Q4_K_M"),
+            temperature=float(payload.get("temperature", 0.2)),
+            top_p=float(payload.get("top_p", 0.95)),
+            top_k=int(payload.get("top_k", 40)),
+            num_ctx=int(payload.get("num_ctx", 8192)),
+            license_id=str(payload.get("license_id") or "agpl-3.0"),
+            llama_cpp_dir=str(payload.get("llama_cpp_dir") or ""),
+            fix_modelfile_adapter=bool(payload.get("fix_modelfile_adapter", True)),
+            include_adapter=bool(payload.get("include_adapter", True)),
+            include_dataset=bool(payload.get("include_dataset", False)),
+            run_ollama_create=bool(payload.get("run_ollama_create", False)),
+            push_to_ollama=bool(payload.get("push_to_ollama", False)),
+            push_to_hf=bool(payload.get("push_to_hf", False)),
+            hf_private=bool(payload.get("hf_private", False)),
+            keep_f16_gguf=bool(payload.get("keep_f16_gguf", False)),
+        )
+        return export_job_manager.start_job(cfg)
+    except Exception as e:
+        return JSONResponse(status_code=400, content={"status": "error", "error": str(e)})
+
+
+@app.get("/api/evolution/export/status")
+@app.get("/api/evolution/export/status/{job_id}")
+def get_model_export_status(job_id: Optional[str] = None):
+    """Returns live progress, logs, and generated publish commands for an export job."""
+    job = export_job_manager.get_job(job_id)
+    if not job:
+        return {"status": "idle", "existing_exports": list_existing_exports()}
+    if job.get("status") in ("completed", "failed"):
+        job["existing_exports"] = list_existing_exports()
+    return job
+
+
 # --- Premise Factory Routes ---
 from premise_factory.router import router as premise_factory_router
 app.include_router(premise_factory_router)

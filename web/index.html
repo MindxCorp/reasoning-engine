@@ -50,6 +50,9 @@
         <button id="btn-llm" class="btn btn-outline" title="Switch & configure reasoning LLM (Ollama, OpenAI, Simulated)">
           <span>🧠</span> <span id="header-llm-label">LLM: Simulated</span>
         </button>
+        <button id="btn-export-model" class="btn btn-outline" title="Export evolved model to Ollama / Hugging Face / GGUF bundle">
+          <span>📦</span> Export Model
+        </button>
         <a href="/premise-factory" class="btn btn-action" title="Open Premise Factory (Copi Symbolic Logic Workbench)" style="text-decoration: none; display: inline-flex; align-items: center; gap: 6px;">
           <span>🏭</span> Premise Factory
         </a>
@@ -148,7 +151,10 @@
               <span class="card-icon">🧬</span>
               <h2>Model Evolution</h2>
             </div>
-            <span class="generation-pill" id="gen-pill">Mind-Gen-0</span>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <button id="btn-export-model-card" class="btn-xs" title="Export evolved model bundle (Ollama / Hugging Face / GGUF)">📦 Export</button>
+              <span class="generation-pill" id="gen-pill">Mind-Gen-0</span>
+            </div>
           </div>
           <div class="evolution-stats">
             <div class="stat-row">
@@ -451,6 +457,185 @@
         </div>
         <div class="modal-footer">
           <button id="btn-save-llm-config" class="btn btn-primary">Apply & Switch LLMs</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Model Export & Packaging Modal (Ollama / Hugging Face / GGUF) -->
+    <div id="export-modal" class="modal-backdrop hidden">
+      <div class="modal-dialog" style="width: 720px; max-width: 94vw; max-height: 90vh; overflow-y: auto;">
+        <div class="modal-header">
+          <h2>📦 Export Evolved Model (Ollama / Hugging Face / GGUF)</h2>
+          <button id="btn-close-export-modal" class="btn-close">&times;</button>
+        </div>
+        <div class="modal-body">
+          <!-- Live Readiness Pills -->
+          <div id="export-readiness-strip" class="export-readiness-strip">
+            <span class="export-pill">⏳ Inspecting environment...</span>
+          </div>
+
+          <!-- Export Pipeline Mode -->
+          <div class="form-group">
+            <label for="export-mode-select"><strong>1. Export Pipeline Mode:</strong></label>
+            <select id="export-mode-select" class="form-select">
+              <option value="bundle">📦 Ready-to-Push Bundle (Fix Modelfile Adapter + HF Model Card + Push Scripts)</option>
+              <option value="merge_only">🧬 Merge Trained LoRA → Hugging Face Safetensors + Bundle</option>
+              <option value="full_gguf">🚀 Full Standalone Pipeline (Merge LoRA → Convert &amp; Quantize GGUF → Ollama + HF Bundle)</option>
+            </select>
+            <small id="export-mode-hint" class="field-hint">
+              Bundle mode works immediately without GPU/llama.cpp. Merge &amp; Full GGUF require a trained LoRA checkpoint in <code>evolution/checkpoints/</code>.
+            </small>
+          </div>
+
+          <!-- Name & Profile -->
+          <div class="export-grid-2">
+            <div class="form-group">
+              <label for="export-name-input">Export Bundle Name:</label>
+              <input type="text" id="export-name-input" class="form-input" placeholder="mind-reasoner-gen-665-reasoning" />
+            </div>
+            <div class="form-group">
+              <label for="export-profile-select">LoRA Specialization Profile:</label>
+              <select id="export-profile-select" class="form-select">
+                <option value="reasoning">🧠 reasoning (r=32, CoT &amp; Logic)</option>
+                <option value="tools">🛠️ tools (r=16, Structured JSON)</option>
+                <option value="coding">💻 coding (r=32, Verifiers &amp; Code)</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Adapter Path -->
+          <div class="form-group">
+            <label for="export-adapter-path">Trained LoRA Adapter Path (auto-aligned with <code>train_lora.py</code>):</label>
+            <div class="input-with-button">
+              <input type="text" id="export-adapter-path" class="form-input" placeholder="./evolution/checkpoints/reasoning/final_adapter" />
+              <select id="export-adapter-detected" class="form-select hidden" style="max-width: 240px;"></select>
+            </div>
+            <small id="export-adapter-hint" class="field-hint">
+              Automatically fixes the <code>ADAPTER</code> path in <code>evolution/Modelfile</code>.
+            </small>
+          </div>
+
+          <!-- Base Models -->
+          <div class="export-grid-2">
+            <div class="form-group">
+              <label for="export-base-hf">Base Hugging Face Model ID:</label>
+              <input type="text" id="export-base-hf" class="form-input" value="deepseek-ai/DeepSeek-R1-Distill-Qwen-14B" />
+            </div>
+            <div class="form-group">
+              <label for="export-base-ollama">Base Ollama Model Tag:</label>
+              <input type="text" id="export-base-ollama" class="form-input" value="deepseek-r1:14b" />
+            </div>
+          </div>
+
+          <!-- GGUF & Quantization Options (shown for full_gguf or configurable) -->
+          <div id="export-gguf-panel" class="provider-subpanel">
+            <div class="export-grid-2">
+              <div class="form-group">
+                <label for="export-quant-select">GGUF Quantization Level:</label>
+                <select id="export-quant-select" class="form-select">
+                  <option value="Q4_K_M" selected>Q4_K_M (~9 GB for 14B — Best 24GB GPU balance)</option>
+                  <option value="Q5_K_M">Q5_K_M (~10.5 GB — Higher reasoning fidelity)</option>
+                  <option value="Q6_K">Q6_K (~12 GB — Near-lossless)</option>
+                  <option value="Q8_0">Q8_0 (~15.5 GB — 8-bit reference)</option>
+                  <option value="F16">F16 (~28 GB — Unquantized half-precision)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="export-llama-cpp-dir">llama.cpp Directory (optional if on PATH):</label>
+                <input type="text" id="export-llama-cpp-dir" class="form-input" placeholder="e.g. C:\tools\llama.cpp or env LLAMA_CPP_DIR" />
+              </div>
+            </div>
+            <label class="checkbox-label" style="margin-top: 6px;">
+              <input type="checkbox" id="export-keep-f16" />
+              Keep intermediate F16 GGUF file after quantization (uses extra disk space)
+            </label>
+          </div>
+
+          <!-- Ollama Modelfile Runtime Parameters -->
+          <div class="export-grid-3">
+            <div class="form-group">
+              <label for="export-temp">Temperature:</label>
+              <input type="number" id="export-temp" class="form-input" min="0" max="1" step="0.05" value="0.2" />
+            </div>
+            <div class="form-group">
+              <label for="export-num-ctx">Context Window (num_ctx):</label>
+              <input type="number" id="export-num-ctx" class="form-input" min="2048" max="131072" step="1024" value="8192" />
+            </div>
+            <div class="form-group">
+              <label for="export-license">Model Card License:</label>
+              <input type="text" id="export-license" class="form-input" value="agpl-3.0" />
+            </div>
+          </div>
+
+          <!-- Publishing Targets -->
+          <div class="provider-subpanel">
+            <div class="export-grid-2">
+              <div class="form-group">
+                <label for="export-ollama-tag">Target Ollama Model Tag:</label>
+                <input type="text" id="export-ollama-tag" class="form-input" value="mind-reasoner:latest" placeholder="youruser/mind-reasoner:v1" />
+              </div>
+              <div class="form-group">
+                <label for="export-hf-repo">Target Hugging Face Repo ID:</label>
+                <input type="text" id="export-hf-repo" class="form-input" placeholder="MindxCorp/mind-reasoner-14b-gguf" />
+              </div>
+            </div>
+
+            <div class="export-checkbox-grid">
+              <label class="checkbox-label">
+                <input type="checkbox" id="export-fix-modelfile" checked />
+                Fix <code>evolution/Modelfile</code> adapter path
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="export-include-adapter" checked />
+                Copy trained LoRA adapter into bundle
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="export-include-dataset" />
+                Include <code>fine_tune_cot.jsonl</code> in bundle
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="export-ollama-create" />
+                Run <code>ollama create</code> locally after export
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="export-ollama-push" />
+                Push to Ollama Registry (<code>ollama push</code>)
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="export-push-hf" />
+                Upload bundle to Hugging Face Hub
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="export-hf-private" />
+                Create Hugging Face repo as Private
+              </label>
+            </div>
+          </div>
+
+          <!-- Live Export Progress & Output -->
+          <div id="export-progress-box" class="provider-subpanel hidden">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <strong id="export-stage-label" style="font-size: 0.85rem; color: #fff;">Exporting...</strong>
+              <span id="export-pct-label" style="font-family: var(--font-mono); font-size: 0.8rem; color: var(--accent-cyan);">0%</span>
+            </div>
+            <div class="progress-container" style="margin: 4px 0 8px;">
+              <div class="progress-bar" id="export-progress-bar" style="width: 0%;"></div>
+            </div>
+            <pre id="export-log-console" class="export-log-console"></pre>
+            <div id="export-commands-box" class="hidden" style="margin-top: 10px;"></div>
+          </div>
+
+          <!-- Existing Export Bundles -->
+          <div id="export-history-box" class="hidden">
+            <label style="font-size: 0.78rem; color: var(--text-muted); font-weight: 700; display: block; margin-bottom: 6px;">
+              Recent Export Bundles (<code>evolution/exports/</code>):
+            </label>
+            <div id="export-history-list" class="export-history-list"></div>
+          </div>
+        </div>
+        <div class="modal-footer" style="justify-content: space-between;">
+          <button id="btn-refresh-export-info" class="btn btn-outline">🔄 Refresh Readiness</button>
+          <button id="btn-run-export" class="btn btn-primary">📦 Start Export</button>
         </div>
       </div>
     </div>
