@@ -14,10 +14,35 @@ document.addEventListener("DOMContentLoaded", () => {
 function initUI() {
   // Start / Stop / Step / Reset Buttons
   document.getElementById("btn-start").addEventListener("click", () => {
-    fetch(`${API_BASE}/loop/start`, { method: "POST" })
+    const targetInput = document.getElementById("loop-target-input");
+    const targetVal = targetInput ? Math.max(0, parseInt(targetInput.value, 10) || 0) : 0;
+    fetch(`${API_BASE}/loop/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target_interactions: targetVal })
+    })
       .then(res => res.json())
-      .then(data => updateLoopState(true));
+      .then(data => {
+        updateLoopState(true, data.completed_interactions, data.target_interactions);
+        fetchStatus();
+      });
   });
+
+  // Keep toolbar Target Cycles input synced when changed directly while paused/running
+  const loopTargetInput = document.getElementById("loop-target-input");
+  if (loopTargetInput) {
+    loopTargetInput.addEventListener("change", () => {
+      const targetVal = Math.max(0, parseInt(loopTargetInput.value, 10) || 0);
+      loopTargetInput.value = targetVal;
+      const modalTarget = document.getElementById("param-target-interactions");
+      if (modalTarget) modalTarget.value = targetVal;
+      fetch(`${API_BASE}/params`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_interactions: targetVal })
+      }).then(() => fetchStatus());
+    });
+  }
 
   document.getElementById("btn-stop").addEventListener("click", () => {
     fetch(`${API_BASE}/loop/stop`, { method: "POST" })
@@ -79,8 +104,12 @@ function initUI() {
       min_complexity: parseInt(document.getElementById("param-min-cx").value),
       max_complexity: parseInt(document.getElementById("param-max-cx").value),
       distillation_threshold: parseInt(document.getElementById("param-threshold").value),
+      target_interactions: Math.max(0, parseInt(document.getElementById("param-target-interactions")?.value || "0", 10) || 0),
       active_domains: activeDomains
     };
+
+    const toolbarTarget = document.getElementById("loop-target-input");
+    if (toolbarTarget) toolbarTarget.value = payload.target_interactions;
 
     fetch(`${API_BASE}/params`, {
       method: "POST",
@@ -410,23 +439,38 @@ function fetchPerformance() {
     .catch(err => console.error("Performance fetch failed:", err));
 }
 
-function updateLoopState(isRunning) {
+function updateLoopState(isRunning, completedInteractions = 0, targetInteractions = 0) {
   currentRunningState = isRunning;
   const pill = document.getElementById("loop-status-pill");
   const text = document.getElementById("loop-status-text");
+  const suffix = targetInteractions > 0
+    ? ` (${completedInteractions}/${targetInteractions})`
+    : (completedInteractions > 0 ? ` (${completedInteractions})` : "");
 
   if (isRunning) {
     pill.className = "loop-status-pill running";
-    text.innerText = "RUNNING";
+    text.innerText = `RUNNING${suffix}`;
   } else {
     pill.className = "loop-status-pill paused";
-    text.innerText = "PAUSED";
+    const doneTag = (targetInteractions > 0 && completedInteractions >= targetInteractions) ? " ✓" : "";
+    text.innerText = `PAUSED${suffix}${doneTag}`;
   }
 }
 
 function renderStatus(data) {
-  // Update running badge
-  updateLoopState(data.loop.is_running);
+  // Update running badge & target cycles progress
+  const completedCycles = data.loop.completed_interactions || 0;
+  const targetCycles = data.loop.target_interactions || 0;
+  updateLoopState(data.loop.is_running, completedCycles, targetCycles);
+
+  const toolbarTarget = document.getElementById("loop-target-input");
+  if (toolbarTarget && document.activeElement !== toolbarTarget) {
+    toolbarTarget.value = targetCycles;
+  }
+  const modalTarget = document.getElementById("param-target-interactions");
+  if (modalTarget && document.activeElement !== modalTarget) {
+    modalTarget.value = targetCycles;
+  }
 
   // Update LLM badge in Header (shows effective Student & Training AI)
   if (data.llm) {
@@ -650,6 +694,8 @@ function escapeHtml(text) {
 // =============================================================================
 
 let exportPollTimer = null;
+let setupPollTimer = null;
+let activeSetupJobId = null;
 let exportEnvInfo = null;
 
 function initExportControls() {
@@ -667,6 +713,7 @@ function initExportControls() {
     if (!modal) return;
     modal.classList.remove("hidden");
     fetchExportInfo();
+    reconnectActiveSetupJob();
   };
 
   if (btnHeader) btnHeader.addEventListener("click", openModal);
@@ -726,8 +773,27 @@ function initExportControls() {
   const btnVerifyCreds = document.getElementById("btn-verify-export-creds");
   if (btnVerifyCreds) btnVerifyCreds.addEventListener("click", verifyExportCredentials);
 
+  // Quick Setup & LoRA Training Shortcut buttons
+  const btnSetupMl = document.getElementById("btn-setup-ml");
+  if (btnSetupMl) btnSetupMl.addEventListener("click", () => startEvolutionSetup("install_ml"));
+
+  const btnSetupLlama = document.getElementById("btn-setup-llama");
+  if (btnSetupLlama) btnSetupLlama.addEventListener("click", () => startEvolutionSetup("install_llama_cpp"));
+
+  const btnSetupTrain = document.getElementById("btn-setup-train-lora");
+  if (btnSetupTrain) btnSetupTrain.addEventListener("click", () => startEvolutionSetup("train_lora"));
+
+  const btnCancelSetup = document.getElementById("btn-cancel-setup");
+  if (btnCancelSetup) btnCancelSetup.addEventListener("click", cancelEvolutionSetup);
+
+  ["export-lora-max-samples", "export-lora-epochs", "export-lora-save-steps"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("input", updateLoraEstimateHint);
+  });
+
   updateExportModeUI();
   updatePublishPreflightUI(true);
+  updateLoraEstimateHint();
 }
 
 function updateExportModeUI() {
@@ -794,6 +860,8 @@ function fetchExportInfo() {
       }
 
       renderExportHistory(info.existing_exports || []);
+      renderSetupShortcuts(info);
+      updateLoraEstimateHint();
       syncHfTokenPlaceholder(info);
       updatePublishPreflightUI(false);
     })
@@ -811,10 +879,10 @@ function renderExportReadiness(info) {
     info.has_trained_adapter
       ? `<span class="export-pill ok">✅ LoRA Checkpoint Ready (${(info.adapters || []).length})</span>`
       : `<span class="export-pill warn">⚠️ No LoRA Trained Yet (Bundle Mode Ready)</span>`,
-    t.torch && t.peft
-      ? `<span class="export-pill ok">✅ PyTorch/PEFT${t.cuda_available ? " (" + escapeHtml(t.gpu_name) + ")" : " (CPU)"}</span>`
-      : `<span class="export-pill warn">⚠️ PyTorch/PEFT Not Installed</span>`,
-    t.convert_hf_to_gguf && t.llama_quantize
+    t.training_stack_ready
+      ? `<span class="export-pill ok">✅ PyTorch/PEFT/TRL${t.cuda_available ? " (" + escapeHtml(t.gpu_name) + ")" : " (CPU)"}</span>`
+      : `<span class="export-pill warn">⚠️ PyTorch/PEFT Stack Incomplete</span>`,
+    t.gguf_tools_ready
       ? `<span class="export-pill ok">✅ llama.cpp GGUF Tools</span>`
       : `<span class="export-pill warn">⚠️ llama.cpp Not Found</span>`,
     t.ollama_cli
@@ -825,6 +893,205 @@ function renderExportReadiness(info) {
       : `<span class="export-pill">🔑 HF Token Optional</span>`,
   ];
   strip.innerHTML = pills.join("");
+}
+
+function renderSetupShortcuts(info) {
+  const bar = document.getElementById("export-setup-bar");
+  const btnMl = document.getElementById("btn-setup-ml");
+  const btnLlama = document.getElementById("btn-setup-llama");
+  const btnTrain = document.getElementById("btn-setup-train-lora");
+  const cudaLabel = document.getElementById("export-cuda-label");
+  if (!bar || !info) return;
+
+  const t = info.tools || {};
+  const needsMl = !t.training_stack_ready || !t.gguf;
+  const needsCuda = !t.cuda_available;
+  const needsLlama = !t.gguf_tools_ready;
+  const hasSamples = (info.cot_dataset_samples || 0) > 0;
+  const showBar = needsMl || needsCuda || needsLlama || !info.has_trained_adapter || hasSamples;
+
+  bar.classList.toggle("hidden", !showBar);
+
+  if (btnMl) {
+    btnMl.classList.toggle("hidden", !(needsMl || needsCuda));
+    btnMl.innerText = !t.training_stack_ready
+      ? "⬇️ Install ML / PEFT Packages"
+      : "⬆️ Upgrade PyTorch CUDA / ML Stack";
+  }
+  if (cudaLabel) {
+    cudaLabel.classList.toggle("hidden", !(needsMl || needsCuda));
+  }
+  if (btnLlama) {
+    btnLlama.classList.toggle("hidden", !needsLlama);
+  }
+  if (btnTrain) {
+    const canTrain = Boolean(t.training_stack_ready && hasSamples);
+    btnTrain.disabled = !canTrain || Boolean(activeSetupJobId);
+    btnTrain.innerText = info.has_trained_adapter ? "🏋️ Retrain LoRA Adapter" : "🏋️ Train LoRA Adapter";
+    btnTrain.title = !hasSamples
+      ? "Run cognitive cycles first to populate datasets/fine_tune_cot.jsonl"
+      : !t.training_stack_ready
+      ? "Install ML / PEFT packages first before training LoRA"
+      : "Launch QLoRA fine-tuning (evolution/train_lora.py) for the selected profile";
+  }
+}
+
+function updateLoraEstimateHint() {
+  const hint = document.getElementById("export-lora-eta-hint");
+  if (!hint) return;
+  const totalAvailable = (exportEnvInfo && exportEnvInfo.cot_dataset_samples) || 4000;
+  const maxRaw = parseInt(document.getElementById("export-lora-max-samples")?.value || "4000", 10);
+  const epochs = Math.max(0.1, parseFloat(document.getElementById("export-lora-epochs")?.value || "1"));
+  const saveSteps = Math.max(10, parseInt(document.getElementById("export-lora-save-steps")?.value || "100", 10));
+  const usedSamples = maxRaw > 0 ? Math.min(maxRaw, totalAvailable || maxRaw) : totalAvailable;
+  const estSteps = Math.max(1, Math.ceil((usedSamples * epochs) / 8));
+  const estMins = Math.max(1, Math.round((estSteps * 7.5) / 60));
+  const timeStr = estMins >= 120 ? `${(estMins / 60).toFixed(1)} hrs` : `${estMins} min`;
+  hint.innerText = `Est: ~${estSteps.toLocaleString()} steps • ~${timeStr} (24GB GPU) • save/${saveSteps} steps`;
+}
+
+function reconnectActiveSetupJob() {
+  fetch(`${API_BASE}/evolution/setup/status`, { cache: "no-store" })
+    .then(res => res.json())
+    .then(job => {
+      if (job && (job.status === "running" || job.status === "stopping") && job.job_id) {
+        activeSetupJobId = job.job_id;
+        setSetupButtonsDisabled(true);
+        const prog = document.getElementById("export-setup-progress");
+        const cancelBtn = document.getElementById("btn-cancel-setup");
+        if (prog) prog.classList.remove("hidden");
+        if (cancelBtn) cancelBtn.classList.remove("hidden");
+        pollSetupJob(job.job_id);
+      }
+    })
+    .catch(() => {});
+}
+
+function setSetupButtonsDisabled(disabled) {
+  ["btn-setup-ml", "btn-setup-llama", "btn-setup-train-lora"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = disabled;
+  });
+}
+
+function startEvolutionSetup(action) {
+  const prog = document.getElementById("export-setup-progress");
+  const stageEl = document.getElementById("export-setup-stage");
+  const pctEl = document.getElementById("export-setup-pct");
+  const fillEl = document.getElementById("export-setup-bar-fill");
+  const logEl = document.getElementById("export-setup-log");
+  const cancelBtn = document.getElementById("btn-cancel-setup");
+
+  const payload = { action };
+  if (action === "install_ml") {
+    payload.install_cuda_torch = Boolean(document.getElementById("export-install-cuda")?.checked);
+    payload.cuda_index = "cu124";
+  } else if (action === "train_lora") {
+    payload.profile = document.getElementById("export-profile-select")?.value || "reasoning";
+    payload.base_model_hf = (document.getElementById("export-base-hf")?.value || "").trim();
+    payload.use_4bit = true;
+    payload.max_samples = Math.max(0, parseInt(document.getElementById("export-lora-max-samples")?.value || "4000", 10) || 0);
+    payload.epochs = Math.max(0.1, parseFloat(document.getElementById("export-lora-epochs")?.value || "1") || 1);
+    payload.save_steps = Math.max(10, parseInt(document.getElementById("export-lora-save-steps")?.value || "100", 10) || 100);
+    payload.dedup = Boolean(document.getElementById("export-lora-dedup")?.checked);
+  }
+
+  setSetupButtonsDisabled(true);
+  if (prog) prog.classList.remove("hidden");
+  if (cancelBtn) {
+    cancelBtn.classList.remove("hidden");
+    cancelBtn.innerText = action === "train_lora" ? "💾 Save & Stop" : "⏹️ Cancel";
+  }
+  if (stageEl) stageEl.innerText = `⏳ Starting ${action}...`;
+  if (pctEl) pctEl.innerText = "2%";
+  if (fillEl) fillEl.style.width = "2%";
+  if (logEl) logEl.textContent = `Queued ${action}...\n`;
+
+  fetch(`${API_BASE}/evolution/setup/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+    .then(res => res.json())
+    .then(data => {
+      if (data.status === "error" || !data.job_id) {
+        setSetupButtonsDisabled(false);
+        if (cancelBtn) cancelBtn.classList.add("hidden");
+        if (stageEl) stageEl.innerText = `❌ Failed: ${data.error || "Unknown error"}`;
+        return;
+      }
+      activeSetupJobId = data.job_id;
+      pollSetupJob(data.job_id);
+    })
+    .catch(err => {
+      setSetupButtonsDisabled(false);
+      if (cancelBtn) cancelBtn.classList.add("hidden");
+      if (stageEl) stageEl.innerText = `❌ Request error: ${err.message}`;
+    });
+}
+
+function pollSetupJob(jobId) {
+  if (setupPollTimer) clearInterval(setupPollTimer);
+  const stageEl = document.getElementById("export-setup-stage");
+  const pctEl = document.getElementById("export-setup-pct");
+  const fillEl = document.getElementById("export-setup-bar-fill");
+  const logEl = document.getElementById("export-setup-log");
+  const cancelBtn = document.getElementById("btn-cancel-setup");
+
+  const tick = () => {
+    fetch(`${API_BASE}/evolution/setup/status/${jobId}`, { cache: "no-store" })
+      .then(res => res.json())
+      .then(job => {
+        const pct = job.progress || 0;
+        if (pctEl) pctEl.innerText = `${pct}%`;
+        if (fillEl) fillEl.style.width = `${pct}%`;
+        if (logEl && Array.isArray(job.logs)) {
+          logEl.textContent = job.logs.join("\n");
+          logEl.scrollTop = logEl.scrollHeight;
+        }
+
+        if (job.status === "completed" || job.status === "failed" || job.status === "cancelled") {
+          clearInterval(setupPollTimer);
+          setupPollTimer = null;
+          activeSetupJobId = null;
+          setSetupButtonsDisabled(false);
+          if (cancelBtn) cancelBtn.classList.add("hidden");
+
+          if (job.status === "completed") {
+            if (stageEl) stageEl.innerText = `✅ Completed (${job.action})`;
+          } else if (job.status === "cancelled") {
+            if (stageEl) stageEl.innerText = `⏹️ Stopped (${job.action})`;
+          } else {
+            if (stageEl) stageEl.innerText = `❌ Failed: ${job.error || "See logs"}`;
+          }
+
+          // Refresh readiness pills & detected checkpoints automatically
+          fetchExportInfo();
+        } else if (job.status === "stopping") {
+          if (stageEl) stageEl.innerText = `💾 Finishing current step & saving final_adapter...`;
+          if (cancelBtn) cancelBtn.innerText = "⏹️ Force Kill";
+        } else {
+          if (stageEl) {
+            stageEl.innerText =
+              job.action === "train_lora"
+                ? `🏋️ ${job.stage || "Training..."}`
+                : `⏳ Running ${job.action} (${job.stage || "working"})...`;
+          }
+          if (cancelBtn) {
+            cancelBtn.innerText = job.action === "train_lora" ? "💾 Save & Stop" : "⏹️ Cancel";
+          }
+        }
+      })
+      .catch(() => {});
+  };
+
+  tick();
+  setupPollTimer = setInterval(tick, 1000);
+}
+
+function cancelEvolutionSetup() {
+  if (!activeSetupJobId) return;
+  fetch(`${API_BASE}/evolution/setup/cancel/${activeSetupJobId}`, { method: "POST" }).catch(() => {});
 }
 
 function renderExportHistory(exportsList) {

@@ -24,12 +24,7 @@ pymysql>=1.1.0
 # Optional: Legacy status API (web/api/status_api.py)
 flask>=3.0.0
 
-# Optional: Local 24GB-GPU QLoRA Fine-Tuning (evolution/train_lora.py)
-# Uncomment if running GPU fine-tuning directly:
-# torch>=2.2.0
-# transformers>=4.40.0
-# peft>=0.10.0
-# trl>=0.8.0
-# bitsandbytes>=0.43.0
-# accelerate>=0.30.0
-# datasets>=2.19.0
+# Optional: Local 24GB-GPU QLoRA Fine-Tuning, LoRA Merging & GGUF Export
+# See `requirements-evolution.txt` (or use the Mission Control Export popup shortcuts):
+#   pip install --upgrade torch --index-url https://download.pytorch.org/whl/cu124
+#   pip install -r requirements-evolution.txt

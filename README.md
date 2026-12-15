@@ -125,6 +125,22 @@ At the end of each cognitive cycle, `evolution/model_evolver.py` runs:
    - **Modular Adapters (Avoid Catastrophic Forgetting):** Train separate LoRA adapters per specialization (`checkpoints/reasoning/`, `checkpoints/tools/`, `checkpoints/coding/`) on the same base model and attach them cleanly via Ollama's `ADAPTER` directive in `evolution/Modelfile`.
    - **Distillation Licensing Note:** When fine-tuning weights (LoRA) on synthetic outputs, review your cloud provider's Terms of Service if using commercial APIs as the Training AI; using local open-weight teachers (e.g., `deepseek-r1:14b`, `qwen2.5:14b`, `llama3.3`) avoids closed-API distillation restrictions.
 
+#### Dataset Size vs. Resulting Model Size per Number of Q&A Interactions
+Each completed **Teacher → Student → Tester → Reflective → Planner → Principal** cycle produces one verified interaction; passing cycles append **1 unique Chain-of-Thought (CoT) trace** (~1.8 KB on average, deduplicated by `(task_id, attempt_number)` and prompt/completion signature) to `datasets/fine_tune_cot.jsonl`.
+
+> **Important:** The **resulting model size does NOT grow** with the number of training traces. LoRA adapter size is fixed by the model architecture and rank (`r`), and merged GGUF size is fixed by the base parameter count (e.g. 14B) and quantization level (`Q4_K_M`, `Q5_K_M`, `Q8_0`). More unique traces change **dataset disk size**, **training time**, and **reasoning breadth/quality** — not the final weight file size.
+
+| Unique Q&A Traces (`fine_tune_cot.jsonl`) | `fine_tune_cot.jsonl` Size | Optimizer Steps (`eff. batch 8`, 1 epoch) | Est. QLoRA Train Time (24GB GPU, ~7.5s/step) | LoRA Adapter Size (`r=32` / `r=16`) | Merged 14B GGUF Size (`Q4_K_M` / `Q5_K_M` / `Q8_0`) | Practical Use Case |
+| :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **500** | ~0.9 MB | ~63 steps | ~8–10 min | ~275 MB / ~138 MB | ~9.0 GB / ~10.5 GB / ~15.5 GB | Fast smoke test & CoT formatting alignment |
+| **1,000** | ~1.8 MB | ~125 steps | ~16 min | ~275 MB / ~138 MB | ~9.0 GB / ~10.5 GB / ~15.5 GB | Lightweight specialization on 2–4 modalities |
+| **2,500** | ~4.4 MB | ~313 steps | ~40 min | ~275 MB / ~138 MB | ~9.0 GB / ~10.5 GB / ~15.5 GB | **Recommended sweet spot** for balanced 12-modality QLoRA |
+| **5,000** | ~8.8 MB | ~625 steps | ~1.3 hrs | ~275 MB / ~138 MB | ~9.0 GB / ~10.5 GB / ~15.5 GB | Strong multi-domain coverage & deeper complexity bands |
+| **10,000** | ~17.6 MB | ~1,250 steps | ~2.6 hrs | ~275 MB / ~138 MB | ~9.0 GB / ~10.5 GB / ~15.5 GB | Extended high-diversity corpus (best built in batches) |
+
+- **Controlling Loop Run Length (`🎯 Cycles` Auto-Stop):** On **Mission Control**, set the **🎯 Cycles** box next to **Start Loop** (or `Target Q&A Interactions` in **⚙️ Tweaks**) before clicking **Start Loop** — e.g. `500` or `1000` — to automatically pause the loop once that many full Q&A cycles complete (`0` = unlimited). Because real 14B LLM cycles take ~15–20 seconds each, running in targeted batches of 500–1,000 cycles lets you verify modality balance before launching QLoRA training.
+- **Safe QLoRA Training Controls:** Inside **📦 Export Model → Quick Setup & Training Shortcuts**, you can cap the unique sample budget (`LORA_MAX_SAMPLES`, default `3000`), set `LORA_EPOCHS` (default `1`), save periodic step checkpoints (`LORA_SAVE_STEPS`, default `100`), and click **⏹️ Save & Stop** at any time to cleanly persist `final_adapter` without losing progress.
+
 ### Local Ollama Model (`mind-reasoner:latest`) for 24GB GPUs
 This repository ships with **no pre-baked dev datasets or model weights** so you start from a clean `Mind-Gen-0` baseline and grow your own datasets and models locally. To bootstrap the starter 14B Ollama profile on a 24GB GPU (~9.0 GB VRAM in Q4 quantization, leaving ~15 GB headroom for 32K context):
 
@@ -148,11 +164,16 @@ Once you have evolved generations (and optionally trained a LoRA adapter via `py
 #### Configurable Export Options (Mission Control Popup & CLI)
 - **Specialization Profile & Adapter Path**: Choose `reasoning`, `tools`, or `coding` (or pick any auto-detected checkpoint under `evolution/checkpoints/`). Automatically fixes the `ADAPTER` directive in `evolution/Modelfile`.
 - **Quantization & Runtime Parameters**: Select GGUF quantization (`Q4_K_M`, `Q5_K_M`, `Q6_K`, `Q8_0`, `F16`), optional `llama.cpp` path, keep/discard intermediate F16 GGUF, `temperature`, `num_ctx`, and Model Card `license`.
-- **Publishing Targets**: Optionally run `ollama create <tag>`, `ollama push <tag>`, include `fine_tune_cot.jsonl`, or upload directly to Hugging Face Hub (`hf_repo_id`, public or private, using `HF_API_TOKEN` / `HF_TOKEN` from `.env`).
+- **Quick Setup & Training Shortcuts (Export Popup)**: When ML/PEFT packages, `llama.cpp`, or a trained LoRA adapter are missing, the popup provides 1-click buttons to install `requirements-evolution.txt` (with optional PyTorch CUDA `cu124`), download pre-built `llama.cpp` GGUF tools into `evolution/llama.cpp/` (no C++ build needed), or run `evolution/train_lora.py` with live terminal logs and cancel support.
+- **Publishing Targets & Conditional Pre-Flight Checks**: Optionally run `ollama create <tag>`, `ollama push <tag>`, include `fine_tune_cot.jsonl`, or upload directly to Hugging Face Hub (`hf_repo_id`, public or private, using `HF_API_TOKEN` / `HF_TOKEN` from `.env`). Checking a publishing target reveals live pre-flight checks (namespaced Ollama tag, `~/.ollama/id_ed25519` keypair, HF Repo ID, inline `HF_API_TOKEN` saver, and **🔍 Verify Credentials**).
 - **Distribution Note**: Multi-GB `.safetensors` and `.gguf` weights are gitignored and should be hosted on **Hugging Face Hub** (runnable directly in Ollama via `ollama run hf.co/<user>/<repo>:Q4_K_M`) or the **Ollama Registry** (`ollama push`), rather than pushed to GitHub git history.
 
 #### Export CLI & API Examples
 ```bash
+# Install QLoRA / LoRA merge / GGUF export dependencies (24GB NVIDIA GPU):
+pip install --upgrade torch --index-url https://download.pytorch.org/whl/cu124
+pip install -r requirements-evolution.txt
+
 # Inspect environment readiness (trained adapters, PyTorch/PEFT, llama.cpp, Ollama CLI, HF token):
 python evolution/export_model.py --inspect
 
@@ -162,7 +183,7 @@ python evolution/export_model.py --mode bundle --profile reasoning --ollama-tag 
 # Full standalone GGUF pipeline (after running `python evolution/train_lora.py`):
 python evolution/export_model.py --mode full_gguf --profile reasoning --quant Q4_K_M --ollama-create --hf-repo-id MindxCorp/mind-reasoner-14b-gguf
 ```
-API endpoints exposed by `web/server.py`: `GET /api/evolution/export/info`, `POST /api/evolution/export/run`, and `GET /api/evolution/export/status/{job_id}`.
+API endpoints exposed by `web/server.py`: `GET /api/evolution/export/info`, `POST /api/evolution/export/run`, `GET /api/evolution/export/status/{job_id}`, `POST /api/evolution/export/verify-credentials`, `POST /api/evolution/export/save-hf-token`, `POST /api/evolution/setup/run`, `GET /api/evolution/setup/status/{job_id}`, and `POST /api/evolution/setup/cancel/{job_id}`.
 
 ---
 
@@ -171,7 +192,7 @@ API endpoints exposed by `web/server.py`: `GET /api/evolution/export/info`, `POS
 The FastAPI + Uvicorn server (`web/server.py`) serves three interconnected web interfaces on **`http://127.0.0.1:3080`** with **dual client + server UI state persistence** (`localStorage` + `/api/ui-state/*`) and no-cache headers—so navigating freely between Mission Control, Cognitive Chat, and Premise Factory keeps your previous inputs, conversations, and extracted results intact until you explicitly click **Reset**.
 
 ### 1. Mission Control Dashboard (`http://127.0.0.1:3080`)
-- **Live Loop Controls**: `Start Loop`, `Pause`, `Step Once`, `Reset Cycle`, and **`Reset Metrics`** (backs up telemetry and establishes a clean baseline).
+- **Live Loop Controls**: Inline **🎯 Cycles** auto-stop limit (`0` = unlimited, auto-pauses cleanly once `N` completed Q&A cycles finish), `Start Loop`, `Pause`, `Step Once`, `Reset Cycle`, and **`Reset Metrics`** (backs up telemetry and establishes a clean baseline).
 - **6-Agent Pipeline Visualizer**: Real-time highlight of the active agent in the cognitive loop.
 - **Agent Dialogue Stream & Verification Inspector**: Inspect live premises, SymPy SAT proofs, hints, reflections, and homeostat adjustments.
 - **Scorecard & Model Evolution Panel**: Live accuracy, attempt counts, per-modality / per-domain breakdowns, active tools, generation progress, and a one-click **📦 Export Model** popup (also available in the top toolbar) for packaging Ollama / Hugging Face / GGUF bundles with live progress logs and copyable publish commands.
@@ -362,7 +383,8 @@ reasoning_engine/
 ├── .env.example                # Safe environment variable template
 ├── .gitignore                  # Excludes secrets, DBs, logs, large JSONLs
 ├── LICENSE                     # GNU Affero General Public License v3.0 (AGPL-3.0)
-└── requirements.txt            # Python dependencies
+├── requirements.txt            # Core web, symbolic verification & LLM dependencies
+└── requirements-evolution.txt  # Optional QLoRA training, LoRA merge & GGUF export stack
 ```
 
 ---

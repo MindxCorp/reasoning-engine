@@ -1,0 +1,30 @@
+# ==============================================================================
+# Cognitive Reasoning Engine — Evolution, QLoRA Training & GGUF Export Packages
+# ==============================================================================
+# Install on a 24GB NVIDIA GPU machine (Windows / Linux):
+#   1. Install PyTorch with CUDA first (required on Windows; PyPI default is CPU-only):
+#        pip install --upgrade torch --index-url https://download.pytorch.org/whl/cu124
+#   2. Install the LoRA fine-tuning, merging, GGUF conversion, and HF Hub stack:
+#        pip install -r requirements-evolution.txt
+# ==============================================================================
+
+# Hugging Face Transformers, PEFT LoRA & SFTTrainer (TRL)
+numpy>=2.0.0
+pandas>=2.2.3
+scipy>=1.14.0
+transformers>=4.44.0
+peft>=0.12.0
+trl>=0.9.0
+accelerate>=0.33.0
+bitsandbytes>=0.43.0
+datasets>=2.20.0
+safetensors>=0.4.3
+
+# Hugging Face Hub Publishing & GGUF Conversion Support
+huggingface_hub>=0.24.0
+filelock>=3.16.1
+fsspec>=2024.6.0
+jinja2>=3.1.6
+gguf>=0.10.0
+sentencepiece>=0.2.0
+protobuf>=4.25.0

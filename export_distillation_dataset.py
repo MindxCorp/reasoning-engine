@@ -105,10 +105,18 @@ def build_chat_format(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def export_all_datasets() -> Dict[str, int]:
-    records = fetch_all_distilled_records()
-    if not records:
+    raw_records = fetch_all_distilled_records()
+    if not raw_records:
         print("[DistillExporter] ℹ️ No records found in distillation_dataset.")
         return {"raw": 0, "cot": 0, "contrastive": 0}
+
+    # Deduplicate strictly by (task_id, attempt_number) so exported JSONLs stay clean
+    dedup_map: Dict[tuple, Dict[str, Any]] = {}
+    for r in raw_records:
+        key = (r.get("task_id"), int(r.get("attempt_number") or 1))
+        if key not in dedup_map:
+            dedup_map[key] = r
+    records = list(dedup_map.values())
 
     raw_count = 0
     cot_count = 0
@@ -127,11 +135,20 @@ def export_all_datasets() -> Dict[str, int]:
             rf.write(json.dumps(clean_r) + "\n")
             raw_count += 1
 
-    # 2. Export Verified CoT (Only passing attempts)
+    # 2. Export Verified CoT (Only unique passing attempts)
+    seen_cot = set()
     with open(COT_EXPORT_PATH, "w", encoding="utf-8") as cot_f:
         for r in records:
             if r.get("test_result") == "pass":
                 chat_item = build_chat_format(r)
+                msgs = chat_item.get("messages", [])
+                sig = (
+                    msgs[1]["content"] if len(msgs) > 1 else "",
+                    msgs[2]["content"] if len(msgs) > 2 else "",
+                )
+                if sig in seen_cot:
+                    continue
+                seen_cot.add(sig)
                 cot_f.write(json.dumps(chat_item) + "\n")
                 cot_count += 1
 

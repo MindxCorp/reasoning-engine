@@ -29,7 +29,11 @@
           <span id="loop-status-text">PAUSED</span>
         </div>
 
-        <button id="btn-start" class="btn btn-primary" title="Start continuous reasoning loop">
+        <div class="loop-target-control" title="Auto-pause after N completed Q&amp;A cycles (0 = unlimited)">
+          <label for="loop-target-input">🎯 Cycles:</label>
+          <input type="number" id="loop-target-input" min="0" step="100" value="0" placeholder="∞" />
+        </div>
+        <button id="btn-start" class="btn btn-primary" title="Start continuous reasoning loop (respects Target Cycles if &gt; 0)">
           <span>▶️</span> Start Loop
         </button>
         <button id="btn-stop" class="btn btn-secondary" title="Pause reasoning loop">
@@ -272,6 +276,12 @@
           </div>
 
           <div class="form-group">
+            <label for="param-target-interactions">Target Q&amp;A Interactions Auto-Stop (0 = unlimited):</label>
+            <input type="number" id="param-target-interactions" class="form-input" min="0" step="100" value="0" />
+            <small class="form-hint">Auto-pauses the loop after N completed Teacher→Principal Q&amp;A cycles (recommended batch: 500–1,000).</small>
+          </div>
+
+          <div class="form-group">
             <label>Active Curriculum Domains:</label>
             <div class="checkbox-grid" id="domains-checkboxes">
               <label><input type="checkbox" value="computer_science" checked /> Computer Science</label>
@@ -472,6 +482,68 @@
           <!-- Live Readiness Pills -->
           <div id="export-readiness-strip" class="export-readiness-strip">
             <span class="export-pill">⏳ Inspecting environment...</span>
+          </div>
+
+          <!-- One-Click Setup & Training Shortcuts -->
+          <div id="export-setup-bar" class="export-setup-bar hidden">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;">
+              <strong style="font-size: 0.8rem; color: #fff;">🛠️ Quick Setup &amp; Training Shortcuts</strong>
+              <label id="export-cuda-label" class="checkbox-label" style="font-size: 0.74rem;">
+                <input type="checkbox" id="export-install-cuda" checked />
+                Include PyTorch CUDA (<code>cu124</code> for NVIDIA GPU)
+              </label>
+            </div>
+            <div class="export-setup-actions">
+              <button id="btn-setup-ml" type="button" class="btn btn-outline export-shortcut-btn" title="Install requirements-evolution.txt (transformers, peft, trl, bitsandbytes, accelerate, datasets, gguf)">
+                ⬇️ Install ML / PEFT Packages
+              </button>
+              <button id="btn-setup-llama" type="button" class="btn btn-outline export-shortcut-btn" title="Download pre-built llama.cpp (llama-quantize + convert_hf_to_gguf.py) into evolution/llama.cpp/">
+                ⬇️ Download llama.cpp (GGUF)
+              </button>
+              <button id="btn-setup-train-lora" type="button" class="btn btn-outline export-shortcut-btn" title="Run QLoRA training (evolution/train_lora.py) for the selected profile">
+                🏋️ Train LoRA Adapter
+              </button>
+            </div>
+            <!-- Configurable LoRA Training Controls -->
+            <div id="export-lora-controls" style="margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.06);">
+              <div class="export-grid-3">
+                <div class="form-group" style="margin-bottom: 4px;">
+                  <label for="export-lora-max-samples" style="font-size: 0.72rem;">Max Samples (<code>0</code> = all):</label>
+                  <input type="number" id="export-lora-max-samples" class="form-input" min="0" step="500" value="4000" style="padding: 4px 8px; font-size: 0.8rem;" />
+                </div>
+                <div class="form-group" style="margin-bottom: 4px;">
+                  <label for="export-lora-epochs" style="font-size: 0.72rem;">Epochs:</label>
+                  <input type="number" id="export-lora-epochs" class="form-input" min="1" max="10" step="1" value="1" style="padding: 4px 8px; font-size: 0.8rem;" />
+                </div>
+                <div class="form-group" style="margin-bottom: 4px;">
+                  <label for="export-lora-save-steps" style="font-size: 0.72rem;">Save Checkpoint Every (steps):</label>
+                  <input type="number" id="export-lora-save-steps" class="form-input" min="10" step="50" value="100" style="padding: 4px 8px; font-size: 0.8rem;" />
+                </div>
+              </div>
+              <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px;">
+                <label class="checkbox-label" style="font-size: 0.73rem;">
+                  <input type="checkbox" id="export-lora-dedup" checked />
+                  Deduplicate &amp; uniformly sample across all generations
+                </label>
+                <span id="export-lora-eta-hint" style="font-family: var(--font-mono); font-size: 0.72rem; color: var(--accent-cyan);">
+                  Est: ~500 steps • ~62 min (24GB GPU)
+                </span>
+              </div>
+            </div>
+            <!-- Live Setup Progress & Logs -->
+            <div id="export-setup-progress" class="hidden" style="margin-top: 10px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px;">
+                <span id="export-setup-stage" style="font-size: 0.78rem; color: var(--accent-cyan); font-weight: 600;">Running setup...</span>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <span id="export-setup-pct" style="font-family: var(--font-mono); font-size: 0.74rem; color: var(--text-muted);">0%</span>
+                  <button id="btn-cancel-setup" type="button" class="btn-xs" style="border-color: rgba(239,68,68,0.5); color: #f87171;">⏹️ Cancel</button>
+                </div>
+              </div>
+              <div class="progress-container" style="margin: 4px 0 6px;">
+                <div class="progress-bar" id="export-setup-bar-fill" style="width: 0%;"></div>
+              </div>
+              <pre id="export-setup-log" class="export-log-console" style="max-height: 140px;"></pre>
+            </div>
           </div>
 
           <!-- Export Pipeline Mode -->

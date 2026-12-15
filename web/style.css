@@ -139,6 +139,40 @@ body {
   background-color: var(--accent-amber);
 }
 
+.loop-target-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background-color: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.25rem 0.55rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.loop-target-control label {
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.loop-target-control input {
+  width: 68px;
+  background: transparent;
+  border: none;
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-align: right;
+  outline: none;
+}
+
+.loop-target-control:focus-within {
+  border-color: var(--border-focus);
+}
+
 @keyframes pulse {
   0% { transform: scale(0.95); opacity: 0.7; }
   50% { transform: scale(1.15); opacity: 1; }
@@ -885,6 +919,37 @@ body {
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+
+.export-setup-bar {
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.export-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.export-shortcut-btn {
+  padding: 6px 11px;
+  font-size: 0.78rem;
+  border-color: rgba(59, 130, 246, 0.45);
+  color: #e2e8f0;
+}
+
+.export-shortcut-btn:hover:not(:disabled) {
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
+  background: rgba(6, 182, 212, 0.08);
+}
+
+.export-shortcut-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .hidden {

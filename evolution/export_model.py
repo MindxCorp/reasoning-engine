@@ -25,20 +25,28 @@ CLI Usage:
 from __future__ import annotations
 
 import argparse
+import importlib
+import importlib.metadata
 import importlib.util
+import io
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import uuid
+import zipfile
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import httpx
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -56,6 +64,7 @@ if _ENV_FILE.exists():
 from evolution.model_evolver import (
     EVOLUTION_DIR,
     MODELFILE_PATH,
+    generate_lora_training_script,
     generate_ollama_modelfile,
     load_manifest,
     resolve_adapter_path,
@@ -63,6 +72,8 @@ from evolution.model_evolver import (
 
 EXPORTS_DIR = EVOLUTION_DIR / "exports"
 CHECKPOINTS_DIR = EVOLUTION_DIR / "checkpoints"
+LLAMA_CPP_LOCAL_DIR = EVOLUTION_DIR / "llama.cpp"
+REQUIREMENTS_EVOLUTION_FILE = ROOT_DIR / "requirements-evolution.txt"
 DEFAULT_HF_BASE = os.getenv("LORA_BASE_MODEL", "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B")
 DEFAULT_OLLAMA_BASE = os.getenv("LLM_MODEL", "deepseek-r1:14b")
 
@@ -102,7 +113,20 @@ class ExportConfig:
 
 def _has_module(mod_name: str) -> bool:
     try:
+        importlib.invalidate_caches()
         return importlib.util.find_spec(mod_name) is not None
+    except Exception:
+        return False
+
+
+def _has_dist(dist_name: str) -> bool:
+    """Checks installed pip package metadata (avoids local workspace folder shadowing like `datasets/`)."""
+    try:
+        importlib.invalidate_caches()
+        importlib.metadata.version(dist_name)
+        return True
+    except importlib.metadata.PackageNotFoundError:
+        return False
     except Exception:
         return False
 
@@ -123,10 +147,19 @@ def discover_adapters() -> List[Dict[str, Any]]:
         if not sub.is_dir():
             continue
         final_dir = sub / "final_adapter"
-        if final_dir.is_dir():
+        if final_dir.is_dir() and (final_dir / "adapter_config.json").exists():
             candidates.append((sub.name, final_dir))
         elif (sub / "adapter_config.json").exists():
             candidates.append((sub.name, sub))
+
+        # Also detect periodic step checkpoints (e.g. checkpoint-200, checkpoint-400)
+        step_ckpts = sorted(
+            [p for p in sub.iterdir() if p.is_dir() and p.name.startswith("checkpoint-") and (p / "adapter_config.json").exists()],
+            key=lambda p: int(re.sub(r"[^0-9]", "", p.name) or "0"),
+            reverse=True,
+        )
+        for ckpt in step_ckpts[:3]:
+            candidates.append((f"{sub.name}/{ckpt.name}", ckpt))
 
     # Also check legacy flat path `evolution/checkpoints/final_adapter`
     legacy = CHECKPOINTS_DIR / "final_adapter"
@@ -175,6 +208,7 @@ def find_llama_cpp_tools(llama_cpp_dir: str = "") -> Dict[str, Optional[str]]:
     if env_dir:
         search_roots.append(Path(env_dir))
     search_roots.extend([
+        LLAMA_CPP_LOCAL_DIR,
         ROOT_DIR / "llama.cpp",
         ROOT_DIR.parent / "llama.cpp",
         Path.home() / "llama.cpp",
@@ -186,24 +220,32 @@ def find_llama_cpp_tools(llama_cpp_dir: str = "") -> Dict[str, Optional[str]]:
     for root in search_roots:
         if not root.exists():
             continue
-        for fname in ("convert_hf_to_gguf.py", "convert-hf-to-gguf.py"):
-            cand = root / fname
-            if cand.exists():
-                convert_script = str(cand.resolve())
-                break
-        for q_rel in (
-            "build/bin/Release/llama-quantize.exe",
-            "build/bin/llama-quantize.exe",
-            "build/bin/llama-quantize",
-            "llama-quantize.exe",
-            "llama-quantize",
-            "quantize.exe",
-            "quantize",
-        ):
-            qcand = root / q_rel
-            if qcand.exists():
-                quantize_bin = str(qcand.resolve())
-                break
+        if not convert_script:
+            for fname in ("convert_hf_to_gguf.py", "convert-hf-to-gguf.py"):
+                cand = root / fname
+                if cand.exists():
+                    convert_script = str(cand.resolve())
+                    break
+        if not quantize_bin:
+            for q_rel in (
+                "llama-quantize.exe",
+                "llama-quantize",
+                "build/bin/Release/llama-quantize.exe",
+                "build/bin/llama-quantize.exe",
+                "build/bin/llama-quantize",
+                "quantize.exe",
+                "quantize",
+            ):
+                qcand = root / q_rel
+                if qcand.exists():
+                    quantize_bin = str(qcand.resolve())
+                    break
+            # Fallback recursive search inside downloaded release folder
+            if not quantize_bin and root == LLAMA_CPP_LOCAL_DIR:
+                for qcand in root.rglob("llama-quantize*"):
+                    if qcand.is_file() and (qcand.suffix in ("", ".exe")):
+                        quantize_bin = str(qcand.resolve())
+                        break
         if convert_script and quantize_bin:
             break
 
@@ -515,15 +557,25 @@ def inspect_export_environment() -> Dict[str, Any]:
         except Exception:
             pass
 
-    has_torch = _has_module("torch")
-    has_transformers = _has_module("transformers")
-    has_peft = _has_module("peft")
-    has_hf_hub = _has_module("huggingface_hub")
+    has_torch = _has_dist("torch") or _has_module("torch")
+    has_transformers = _has_dist("transformers") or _has_module("transformers")
+    has_peft = _has_dist("peft") or _has_module("peft")
+    has_trl = _has_dist("trl") or _has_module("trl")
+    has_accelerate = _has_dist("accelerate") or _has_module("accelerate")
+    has_bitsandbytes = _has_dist("bitsandbytes") or _has_module("bitsandbytes")
+    has_datasets = _has_dist("datasets")
+    has_gguf = _has_dist("gguf") or _has_module("gguf")
+    has_hf_hub = _has_dist("huggingface-hub") or _has_module("huggingface_hub")
     ollama_auth = inspect_ollama_auth()
 
     cuda_available = False
     gpu_name = ""
+    torch_version = ""
     if has_torch:
+        try:
+            torch_version = importlib.metadata.version("torch")
+        except Exception:
+            pass
         try:
             import torch  # type: ignore
 
@@ -532,6 +584,10 @@ def inspect_export_environment() -> Dict[str, Any]:
                 gpu_name = torch.cuda.get_device_name(0)
         except Exception:
             pass
+
+    ml_stack_ready = bool(has_torch and has_transformers and has_peft and has_accelerate)
+    training_stack_ready = bool(ml_stack_ready and has_trl and has_datasets)
+    gguf_tools_ready = bool(llama_tools["convert_hf_to_gguf"] and llama_tools["llama_quantize"])
 
     hf_token, hf_token_source = resolve_hf_token()
     has_hf_token = bool(hf_token)
@@ -547,9 +603,20 @@ def inspect_export_environment() -> Dict[str, Any]:
         "has_trained_adapter": any(a["has_weights"] for a in adapters),
         "tools": {
             "torch": has_torch,
+            "torch_version": torch_version,
             "transformers": has_transformers,
             "peft": has_peft,
+            "trl": has_trl,
+            "accelerate": has_accelerate,
+            "bitsandbytes": has_bitsandbytes,
+            "datasets": has_datasets,
+            "gguf": has_gguf,
             "huggingface_hub": has_hf_hub,
+            "ml_stack_ready": ml_stack_ready,
+            "training_stack_ready": training_stack_ready,
+            "gguf_tools_ready": gguf_tools_ready,
+            "requirements_evolution_exists": REQUIREMENTS_EVOLUTION_FILE.exists(),
+            "llama_cpp_local_dir": str(LLAMA_CPP_LOCAL_DIR),
             "cuda_available": cuda_available,
             "gpu_name": gpu_name,
             "ollama_cli": ollama_auth["ollama_cli"],
@@ -807,18 +874,26 @@ def _merge_lora_to_hf(
             "Run `python evolution/train_lora.py` first to train the adapter, or choose `bundle` mode."
         )
 
+    import inspect
     import torch  # type: ignore
-    from transformers import AutoModelForCausalLM, AutoTokenizer  # type: ignore
+    from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel  # type: ignore
     from peft import PeftModel  # type: ignore
 
     log("merge", 25, f"Loading base model '{base_model_hf}' for LoRA merge...")
     dtype = torch.bfloat16 if (torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else torch.float16
-    base_model = AutoModelForCausalLM.from_pretrained(
-        base_model_hf,
-        torch_dtype=dtype,
-        device_map="auto" if torch.cuda.is_available() else "cpu",
-        low_cpu_mem_usage=True,
-    )
+    load_kwargs: Dict[str, Any] = {
+        "device_map": "auto" if torch.cuda.is_available() else "cpu",
+        "low_cpu_mem_usage": True,
+    }
+    pt_params = inspect.signature(PreTrainedModel.from_pretrained).parameters
+    if "dtype" in pt_params:
+        load_kwargs["dtype"] = dtype
+    else:
+        load_kwargs["torch_dtype"] = dtype
+    if hasattr(PreTrainedModel, "set_use_kernels") and not _has_module("triton"):
+        load_kwargs["use_kernels"] = False
+
+    base_model = AutoModelForCausalLM.from_pretrained(base_model_hf, **load_kwargs)
     tokenizer = AutoTokenizer.from_pretrained(str(adapter_dir) if (adapter_dir / "tokenizer_config.json").exists() else base_model_hf)
 
     log("merge", 40, f"Attaching PEFT LoRA adapter from '{adapter_dir}' and calling merge_and_unload()...")
@@ -1194,6 +1269,503 @@ class ExportJobManager:
 
 
 export_job_manager = ExportJobManager()
+
+
+# =============================================================================
+# One-Click Setup & LoRA Training Shortcut Runners (for Mission Control Modal)
+# =============================================================================
+
+_TQDM_STEP_RE = re.compile(
+    r"(\d+)%\|[^|]*\|\s*(\d+)/(\d+)\s*\[([^<\]]+)<([^,\]]+)(?:,\s*([^\]]+))?\]"
+)
+_LOSS_RE = re.compile(r"['\"]loss['\"]\s*:\s*['\"]?([0-9.eE+-]+)['\"]?")
+_ACC_RE = re.compile(r"['\"]mean_token_accuracy['\"]\s*:\s*['\"]?([0-9.eE+-]+)['\"]?")
+
+
+def _parse_training_line(line: str, state: Dict[str, Any]) -> Tuple[str, int]:
+    """Parses live `tqdm` step progress and TRL loss/accuracy logs into `(stage_label, pct)`."""
+    m = _TQDM_STEP_RE.search(line)
+    if m:
+        step = int(m.group(2))
+        total = max(1, int(m.group(3)))
+        eta = m.group(5).strip()
+        speed = (m.group(6) or "").strip()
+        # Only track optimizer training loops (ignore tiny 1/1 or 5/5 shard-load bars once training starts,
+        # or map shard loading to 5-15% and real training steps to 15-98%)
+        if "Loading checkpoint shards" in line or "Fetching" in line or "Map" in line:
+            shard_pct = 8 + int(10 * step / total)
+            state["pct"] = max(state.get("pct", 5), min(18, shard_pct))
+            state["stage"] = f"loading_model ({step}/{total})"
+            return state["stage"], state["pct"]
+
+        raw_pct = (step / total) * 100.0
+        state["step"] = step
+        state["total"] = total
+        state["eta"] = eta
+        state["speed"] = speed
+        state["pct"] = max(1, min(99, int(round(raw_pct))))
+
+    lm = _LOSS_RE.search(line)
+    if lm:
+        try:
+            state["loss"] = f"{float(lm.group(1)):.4f}"
+        except Exception:
+            state["loss"] = lm.group(1)
+    am = _ACC_RE.search(line)
+    if am:
+        try:
+            state["acc"] = f"{float(am.group(1)) * 100:.1f}%"
+        except Exception:
+            pass
+
+    if state.get("total"):
+        parts = [f"Step {state['step']:,}/{state['total']:,}"]
+        if state.get("eta"):
+            parts.append(f"ETA {state['eta']}")
+        if state.get("speed"):
+            parts.append(state["speed"])
+        if state.get("loss"):
+            parts.append(f"loss {state['loss']}")
+        if state.get("acc"):
+            parts.append(f"acc {state['acc']}")
+        state["stage"] = " | ".join(parts)
+    return state.get("stage", "train_lora"), int(state.get("pct", 10))
+
+
+def _stream_subprocess(
+    cmd: List[str],
+    cwd: Path,
+    env: Optional[Dict[str, str]],
+    stage: str,
+    pct: int,
+    on_progress: Callable[[str, int, str], None],
+    register_proc: Optional[Callable[[Optional[subprocess.Popen]], None]] = None,
+    line_parser: Optional[Callable[[str], Tuple[str, int]]] = None,
+) -> int:
+    """Runs a subprocess and streams merged stdout/stderr lines live to `on_progress`."""
+    run_env = dict(os.environ if env is None else env)
+    run_env.setdefault("PYTHONUTF8", "1")
+    run_env.setdefault("PYTHONIOENCODING", "utf-8")
+
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        env=run_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
+    if register_proc:
+        register_proc(proc)
+    try:
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.rstrip()
+            if line:
+                cur_stage, cur_pct = line_parser(line) if line_parser else (stage, pct)
+                on_progress(cur_stage, cur_pct, line)
+        return proc.wait()
+    finally:
+        if register_proc:
+            register_proc(None)
+
+
+def _select_llama_cpp_asset(assets: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Selects the best pre-built llama.cpp release archive for the current OS/arch."""
+    sys_name = platform.system().lower()
+    machine = platform.machine().lower()
+    is_arm = "arm" in machine or "aarch64" in machine
+
+    if sys_name == "windows":
+        patterns = [
+            r"llama-.*-bin-win-cpu-x64\.zip$",
+            r"llama-.*-bin-win-avx2-x64\.zip$",
+            r"llama-.*-bin-win-vulkan-x64\.zip$",
+            r"llama-.*-bin-win-.*x64\.zip$",
+        ]
+    elif sys_name == "darwin":
+        patterns = [
+            r"llama-.*-bin-macos-arm64\.(zip|tar\.gz)$" if is_arm else r"llama-.*-bin-macos-x64\.(zip|tar\.gz)$",
+            r"llama-.*-bin-macos-.*\.(zip|tar\.gz)$",
+        ]
+    else:
+        patterns = [
+            r"llama-.*-bin-ubuntu-x64\.(zip|tar\.gz)$",
+            r"llama-.*-bin-linux-.*x64\.(zip|tar\.gz)$",
+        ]
+
+    for pat in patterns:
+        for asset in assets:
+            name = str(asset.get("name") or "")
+            if re.search(pat, name, re.IGNORECASE):
+                return asset
+    return None
+
+
+def install_ml_packages(
+    install_cuda_torch: bool = True,
+    cuda_index: str = "cu124",
+    on_progress: Callable[[str, int, str], None] = lambda s, p, m: None,
+    register_proc: Optional[Callable[[Optional[subprocess.Popen]], None]] = None,
+) -> Dict[str, Any]:
+    """Installs PyTorch (optional CUDA wheel) and `requirements-evolution.txt` via pip."""
+    if not REQUIREMENTS_EVOLUTION_FILE.exists():
+        raise FileNotFoundError(f"Missing {REQUIREMENTS_EVOLUTION_FILE}.")
+
+    safe_cuda = re.sub(r"[^a-z0-9]", "", (cuda_index or "cu124").lower()) or "cu124"
+
+    if install_cuda_torch:
+        torch_url = f"https://download.pytorch.org/whl/{safe_cuda}"
+        torch_pkgs = ["torch"]
+        if _has_dist("torchvision"):
+            torch_pkgs.append("torchvision")
+        if _has_dist("torchaudio"):
+            torch_pkgs.append("torchaudio")
+        on_progress("pip_torch", 15, f"Installing/upgrading PyTorch CUDA wheel ({', '.join(torch_pkgs)} from {torch_url})...")
+        rc = _stream_subprocess(
+            [sys.executable, "-m", "pip", "install", "--upgrade", *torch_pkgs, "--index-url", torch_url],
+            cwd=ROOT_DIR,
+            env=None,
+            stage="pip_torch",
+            pct=35,
+            on_progress=on_progress,
+            register_proc=register_proc,
+        )
+        if rc != 0:
+            raise RuntimeError(f"PyTorch CUDA installation failed (exit code {rc}).")
+
+    on_progress("pip_evolution", 55, f"Installing packages from {REQUIREMENTS_EVOLUTION_FILE.name}...")
+    rc2 = _stream_subprocess(
+        [sys.executable, "-m", "pip", "install", "--upgrade", "-r", str(REQUIREMENTS_EVOLUTION_FILE)],
+        cwd=ROOT_DIR,
+        env=None,
+        stage="pip_evolution",
+        pct=85,
+        on_progress=on_progress,
+        register_proc=register_proc,
+    )
+    if rc2 != 0:
+        raise RuntimeError(f"`pip install -r requirements-evolution.txt` failed (exit code {rc2}).")
+
+    importlib.invalidate_caches()
+    on_progress(
+        "done",
+        100,
+        "ML / PEFT / GGUF Python packages installed! Note: If PyTorch was upgraded while the server was running, restart `web/server.py` once to reload CUDA DLLs.",
+    )
+    return {"installed": True, "cuda_torch": install_cuda_torch, "cuda_index": safe_cuda}
+
+
+def install_llama_cpp(
+    on_progress: Callable[[str, int, str], None] = lambda s, p, m: None,
+    register_proc: Optional[Callable[[Optional[subprocess.Popen]], None]] = None,
+) -> Dict[str, Any]:
+    """
+    Downloads the latest pre-built `ggml-org/llama.cpp` release archive (containing
+    `llama-quantize.exe`) plus `convert_hf_to_gguf.py` into `evolution/llama.cpp/`.
+    Zero C++ compilation required.
+    """
+    LLAMA_CPP_LOCAL_DIR.mkdir(parents=True, exist_ok=True)
+    headers = {
+        "User-Agent": "CognitiveReasoningEngine-Exporter/1.1",
+        "Accept": "application/vnd.github+json",
+    }
+
+    on_progress("llama_release", 10, "Querying latest ggml-org/llama.cpp release on GitHub...")
+    with httpx.Client(timeout=60.0, follow_redirects=True, headers=headers) as client:
+        rel_resp = client.get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+        rel_resp.raise_for_status()
+        release = rel_resp.json()
+        tag = str(release.get("tag_name") or "master")
+        assets = release.get("assets") or []
+
+        asset = _select_llama_cpp_asset(assets)
+        if not asset:
+            raise RuntimeError(
+                f"Could not find a matching pre-built llama.cpp archive for {platform.system()} ({platform.machine()}) in release {tag}."
+            )
+
+        asset_name = str(asset["name"])
+        download_url = str(asset["browser_download_url"])
+        size_mb = round(float(asset.get("size") or 0) / (1024 * 1024), 1)
+        on_progress("llama_download", 25, f"Downloading {asset_name} ({size_mb} MB) from release {tag}...")
+
+        archive_path = LLAMA_CPP_LOCAL_DIR / asset_name
+        with client.stream("GET", download_url) as r:
+            r.raise_for_status()
+            total = int(r.headers.get("content-length") or 0)
+            downloaded = 0
+            with open(archive_path, "wb") as f:
+                for chunk in r.iter_bytes(chunk_size=262144):
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    if total > 0 and downloaded % (4 * 1024 * 1024) < 262144:
+                        pct = 25 + int(40 * downloaded / total)
+                        on_progress("llama_download", min(65, pct), f"Downloaded {downloaded / (1024*1024):.1f} / {total / (1024*1024):.1f} MB...")
+
+        on_progress("llama_extract", 70, f"Extracting {asset_name} into {LLAMA_CPP_LOCAL_DIR}...")
+        if asset_name.lower().endswith(".zip"):
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                zf.extractall(LLAMA_CPP_LOCAL_DIR)
+        elif asset_name.lower().endswith(".tar.gz"):
+            with tarfile.open(archive_path, "r:gz") as tf:
+                tf.extractall(LLAMA_CPP_LOCAL_DIR)
+        try:
+            archive_path.unlink()
+        except Exception:
+            pass
+
+        # Download convert_hf_to_gguf.py matching this exact release tag
+        on_progress("llama_script", 82, f"Downloading convert_hf_to_gguf.py ({tag})...")
+        script_urls = [
+            f"https://raw.githubusercontent.com/ggml-org/llama.cpp/{tag}/convert_hf_to_gguf.py",
+            "https://raw.githubusercontent.com/ggml-org/llama.cpp/master/convert_hf_to_gguf.py",
+        ]
+        script_text = None
+        for surl in script_urls:
+            sresp = client.get(surl)
+            if sresp.status_code == 200 and len(sresp.text) > 1000:
+                script_text = sresp.text
+                break
+        if not script_text:
+            raise RuntimeError("Failed to download convert_hf_to_gguf.py from ggml-org/llama.cpp.")
+        (LLAMA_CPP_LOCAL_DIR / "convert_hf_to_gguf.py").write_text(script_text, encoding="utf-8")
+
+    # Ensure `gguf` Python package is installed for convert_hf_to_gguf.py
+    if not (_has_dist("gguf") or _has_module("gguf")):
+        on_progress("llama_gguf_py", 90, "Installing `gguf` Python helper library via pip...")
+        _stream_subprocess(
+            [sys.executable, "-m", "pip", "install", "--upgrade", "gguf", "sentencepiece", "protobuf"],
+            cwd=ROOT_DIR,
+            env=None,
+            stage="llama_gguf_py",
+            pct=95,
+            on_progress=on_progress,
+            register_proc=register_proc,
+        )
+
+    tools = find_llama_cpp_tools()
+    on_progress(
+        "done",
+        100,
+        f"llama.cpp ({tag}) ready! convert={tools.get('convert_hf_to_gguf')} | quantize={tools.get('llama_quantize')}",
+    )
+    return {"tag": tag, "asset": asset_name, "tools": tools}
+
+
+def run_lora_training(
+    profile: str = "reasoning",
+    base_model_hf: str = "",
+    use_4bit: bool = True,
+    max_samples: int = 4000,
+    epochs: float = 1.0,
+    save_steps: int = 100,
+    dedup: bool = True,
+    on_progress: Callable[[str, int, str], None] = lambda s, p, m: None,
+    register_proc: Optional[Callable[[Optional[subprocess.Popen]], None]] = None,
+) -> Dict[str, Any]:
+    """Regenerates `evolution/train_lora.py` for `profile` and executes QLoRA fine-tuning."""
+    cot_file = ROOT_DIR / "datasets" / "fine_tune_cot.jsonl"
+    if not cot_file.exists() or cot_file.stat().st_size == 0:
+        raise FileNotFoundError(
+            "No distilled training dataset found at `datasets/fine_tune_cot.jsonl`. Run cognitive loop cycles first."
+        )
+
+    missing = [p for p in ("torch", "transformers", "peft", "trl", "datasets") if not _has_dist(p)]
+    if missing:
+        raise RuntimeError(
+            f"Missing required training package(s): {', '.join(missing)}. Click 'Install ML / PEFT Packages' first."
+        )
+
+    clean_profile = (profile or "reasoning").strip().lower()
+    on_progress("train_prepare", 2, f"Generating evolution/train_lora.py for profile='{clean_profile}' (max_samples={max_samples}, epochs={epochs}, save_every={save_steps} steps)...")
+    generate_lora_training_script(dataset_path=str(cot_file.resolve()), profile=clean_profile)
+
+    env = dict(os.environ)
+    env["LORA_PROFILE"] = clean_profile
+    env["LORA_USE_4BIT"] = "true" if use_4bit else "false"
+    env["LORA_MAX_SAMPLES"] = str(max(0, int(max_samples)))
+    env["LORA_EPOCHS"] = str(max(0.1, float(epochs)))
+    env["LORA_SAVE_STEPS"] = str(max(10, int(save_steps)))
+    env["LORA_DEDUP"] = "true" if dedup else "false"
+    env.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+    hf_tok, _ = resolve_hf_token()
+    if hf_tok and not env.get("HF_TOKEN"):
+        env["HF_TOKEN"] = hf_tok
+    if base_model_hf.strip():
+        env["LORA_BASE_MODEL"] = base_model_hf.strip()
+    # Prevent workspace root's `datasets/` folder from shadowing Hugging Face `datasets`
+    env.pop("PYTHONPATH", None)
+
+    progress_state: Dict[str, Any] = {"stage": "initializing_trainer", "pct": 4}
+    on_progress("initializing_trainer", 4, f"Launching QLoRA training (`python -u evolution/train_lora.py`, base={env.get('LORA_BASE_MODEL', DEFAULT_HF_BASE)})...")
+    rc = _stream_subprocess(
+        [sys.executable, "-u", str(EVOLUTION_DIR / "train_lora.py")],
+        cwd=ROOT_DIR,
+        env=env,
+        stage="train_lora",
+        pct=4,
+        on_progress=on_progress,
+        register_proc=register_proc,
+        line_parser=lambda ln: _parse_training_line(ln, progress_state),
+    )
+    if rc != 0:
+        raise RuntimeError(f"LoRA training exited with code {rc}. Check logs above for details.")
+
+    # Align evolution/Modelfile to the newly trained adapter!
+    manifest = load_manifest()
+    gen_name = manifest.get("current_generation", "Mind-Gen-0")
+    adapter_dir = resolve_adapter_path(clean_profile)
+    generate_ollama_modelfile(gen_name, profile=clean_profile, adapter_path=str(adapter_dir))
+    on_progress("done", 100, f"LoRA training complete! Adapter saved at {adapter_dir} and linked in evolution/Modelfile.")
+    return {"profile": clean_profile, "adapter_dir": str(adapter_dir)}
+
+
+class SetupJobManager:
+    """Async background runner for ML package install, llama.cpp download, and LoRA training."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._jobs: Dict[str, Dict[str, Any]] = {}
+        self._procs: Dict[str, Optional[subprocess.Popen]] = {}
+        self._latest_job_id: Optional[str] = None
+
+    def start_job(self, action: str, options: Dict[str, Any]) -> Dict[str, Any]:
+        if action not in ("install_ml", "install_llama_cpp", "train_lora"):
+            raise ValueError(f"Unsupported setup action '{action}'.")
+
+        job_id = str(uuid.uuid4())[:8]
+        profile = str(options.get("profile") or "reasoning").strip().lower()
+        job = {
+            "job_id": job_id,
+            "action": action,
+            "profile": profile,
+            "status": "running",
+            "stage": "starting",
+            "progress": 2,
+            "started_at": time.time(),
+            "finished_at": None,
+            "logs": [f"[{datetime.now().strftime('%H:%M:%S')}] [START] Setup action '{action}' started (job {job_id})."],
+            "result": None,
+            "error": None,
+        }
+        with self._lock:
+            self._jobs[job_id] = job
+            self._procs[job_id] = None
+            self._latest_job_id = job_id
+
+        def _worker():
+            def _progress(stage: str, pct: int, line: str):
+                with self._lock:
+                    j = self._jobs[job_id]
+                    j["stage"] = stage
+                    j["progress"] = pct
+                    ts = datetime.now().strftime("%H:%M:%S")
+                    j["logs"].append(line if line.startswith("[") else f"[{ts}] {line}")
+                    if len(j["logs"]) > 400:
+                        j["logs"] = j["logs"][-400:]
+
+            def _reg_proc(p: Optional[subprocess.Popen]):
+                with self._lock:
+                    self._procs[job_id] = p
+
+            try:
+                if action == "install_ml":
+                    res = install_ml_packages(
+                        install_cuda_torch=bool(options.get("install_cuda_torch", True)),
+                        cuda_index=str(options.get("cuda_index") or "cu124"),
+                        on_progress=_progress,
+                        register_proc=_reg_proc,
+                    )
+                elif action == "install_llama_cpp":
+                    res = install_llama_cpp(on_progress=_progress, register_proc=_reg_proc)
+                else:
+                    res = run_lora_training(
+                        profile=profile,
+                        base_model_hf=str(options.get("base_model_hf") or ""),
+                        use_4bit=bool(options.get("use_4bit", True)),
+                        max_samples=int(options.get("max_samples", 4000)),
+                        epochs=float(options.get("epochs", 1)),
+                        save_steps=int(options.get("save_steps", 100)),
+                        dedup=bool(options.get("dedup", True)),
+                        on_progress=_progress,
+                        register_proc=_reg_proc,
+                    )
+
+                with self._lock:
+                    j = self._jobs[job_id]
+                    if j["status"] != "cancelled":
+                        j["status"] = "completed"
+                        j["stage"] = "done"
+                        j["progress"] = 100
+                        j["finished_at"] = time.time()
+                        j["result"] = res
+            except Exception as e:
+                with self._lock:
+                    j = self._jobs[job_id]
+                    if j["status"] != "cancelled":
+                        j["status"] = "failed"
+                        j["stage"] = "error"
+                        j["finished_at"] = time.time()
+                        j["error"] = str(e)
+                        j["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] [ERROR] {e}")
+
+        t = threading.Thread(target=_worker, daemon=True)
+        t.start()
+        return {"job_id": job_id, "action": action, "status": "running"}
+
+    def cancel_job(self, job_id: str, force: bool = False) -> Dict[str, Any]:
+        with self._lock:
+            j = self._jobs.get(job_id)
+            if not j:
+                return {"status": "not_found"}
+            proc = self._procs.get(job_id)
+            action = j.get("action")
+            profile = j.get("profile") or "reasoning"
+            already_stopping = j.get("status") == "stopping"
+
+            # Graceful Save & Stop on first click for train_lora jobs!
+            if action == "train_lora" and not force and not already_stopping and proc is not None and proc.poll() is None:
+                stop_dir = CHECKPOINTS_DIR / profile
+                stop_dir.mkdir(parents=True, exist_ok=True)
+                (stop_dir / ".stop_requested").write_text("stop", encoding="utf-8")
+                j["status"] = "stopping"
+                j["stage"] = "saving_adapter_and_stopping"
+                j["logs"].append(
+                    f"[{datetime.now().strftime('%H:%M:%S')}] [STOP] Graceful Save & Stop requested — finishing current step and saving final_adapter (click again to force-kill)."
+                )
+                return {"job_id": job_id, "status": "stopping"}
+
+            j["status"] = "cancelled"
+            j["stage"] = "cancelled"
+            j["finished_at"] = time.time()
+            j["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] [CANCEL] Job terminated by user.")
+
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=4)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        return {"job_id": job_id, "status": "cancelled"}
+
+    def get_job(self, job_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            target = job_id or self._latest_job_id
+            if not target or target not in self._jobs:
+                return None
+            j = dict(self._jobs[target])
+            j["logs"] = list(j["logs"])
+            return j
+
+
+setup_job_manager = SetupJobManager()
 
 
 # =============================================================================

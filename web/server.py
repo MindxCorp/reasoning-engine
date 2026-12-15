@@ -74,6 +74,8 @@ class LoopController:
         self.thread: Optional[threading.Thread] = None
         self.lock = threading.Lock()
         self.step_count = 0
+        self.completed_interactions = 0
+        self.target_interactions = 0  # 0 = unlimited; > 0 auto-pauses after N completed Q&A cycles
         self.last_step_time = None
         self.params = {
             "interval": 2.0,
@@ -82,17 +84,24 @@ class LoopController:
             "max_complexity": 5,
             "solver_mode": os.getenv("SOLVER_MODE", "simulated"),  # 'simulated' or 'api'
             "distillation_threshold": 3,
+            "target_interactions": 0,
             "active_domains": ["computer_science", "physics", "math", "ethics", "logic"],
         }
 
-    def start(self):
+    def start(self, target_interactions: Optional[int] = None):
         with self.lock:
+            if target_interactions is not None:
+                self.target_interactions = max(0, int(target_interactions))
+                self.params["target_interactions"] = self.target_interactions
+            if self.target_interactions > 0 and self.completed_interactions >= self.target_interactions:
+                self.completed_interactions = 0
             if not self.is_running:
                 self.is_running = True
                 if self.thread is None or not self.thread.is_alive():
                     self.thread = threading.Thread(target=self._loop_worker, daemon=True)
                     self.thread.start()
-        print("[DashboardServer] ▶️ Reasoning loop STARTED.")
+        target_str = f" (target: {self.target_interactions} cycles)" if self.target_interactions > 0 else " (continuous)"
+        print(f"[DashboardServer] ▶️ Reasoning loop STARTED{target_str}.")
 
     def stop(self):
         with self.lock:
@@ -116,6 +125,9 @@ class LoopController:
                 self.interval = float(new_params["interval"])
             if "solver_mode" in new_params:
                 os.environ["SOLVER_MODE"] = str(new_params["solver_mode"])
+            if "target_interactions" in new_params:
+                self.target_interactions = max(0, int(new_params["target_interactions"] or 0))
+                self.params["target_interactions"] = self.target_interactions
         print(f"[DashboardServer] ⚙️ Updated parameters: {self.params}")
 
     def _loop_worker(self):
@@ -130,9 +142,22 @@ class LoopController:
 
             if should_run:
                 try:
+                    pre_state = get_current_state() or {}
+                    agent_about_to_run = pre_state.get("next_agent")
                     run_next_agent()
                     self.step_count += 1
                     self.last_step_time = time.time()
+
+                    # A full Q&A interaction cycle finishes when principal_agent completes
+                    if agent_about_to_run == "principal_agent":
+                        with self.lock:
+                            self.completed_interactions += 1
+                            if self.is_running and self.target_interactions > 0 and self.completed_interactions >= self.target_interactions:
+                                self.is_running = False
+                                print(
+                                    f"[DashboardServer] 🎯 Target reached "
+                                    f"({self.completed_interactions}/{self.target_interactions} Q&A interactions). Loop auto-paused."
+                                )
                 except Exception as e:
                     print(f"[DashboardServer] ❌ Error in loop worker step: {e}")
 
@@ -196,6 +221,8 @@ def get_full_status():
             "is_running": controller.is_running,
             "interval": controller.interval,
             "step_count": controller.step_count,
+            "completed_interactions": controller.completed_interactions,
+            "target_interactions": controller.target_interactions,
             "params": controller.params,
         },
         "system_state": raw_state,
@@ -211,9 +238,17 @@ def get_full_status():
 
 
 @app.post("/api/loop/start")
-def start_loop():
-    controller.start()
-    return {"status": "started", "is_running": controller.is_running}
+def start_loop(payload: Optional[Dict[str, Any]] = Body(default=None)):
+    target = None
+    if isinstance(payload, dict) and "target_interactions" in payload and payload["target_interactions"] is not None:
+        target = max(0, int(payload["target_interactions"]))
+    controller.start(target_interactions=target)
+    return {
+        "status": "started",
+        "is_running": controller.is_running,
+        "target_interactions": controller.target_interactions,
+        "completed_interactions": controller.completed_interactions,
+    }
 
 
 @app.post("/api/loop/stop")
@@ -232,6 +267,7 @@ def step_loop():
 def reset_loop():
     import uuid
     new_cycle_id = str(uuid.uuid4())
+    controller.completed_interactions = 0
     update_state(cycle_id=new_cycle_id, task_id=None, next_agent="teacher_agent", mode="idle")
     return {"status": "reset", "new_cycle_id": new_cycle_id}
 
@@ -490,6 +526,7 @@ from evolution.export_model import (
     inspect_export_environment,
     list_existing_exports,
     save_hf_token_to_env,
+    setup_job_manager,
     verify_publish_credentials,
 )
 
@@ -585,6 +622,34 @@ def get_model_export_status(job_id: Optional[str] = None):
     if job.get("status") in ("completed", "failed"):
         job["existing_exports"] = list_existing_exports()
     return job
+
+
+@app.post("/api/evolution/setup/run")
+def run_evolution_setup_shortcut(payload: Dict[str, Any] = Body(...)):
+    """Starts one of the Export modal quick-setup shortcuts: install_ml | install_llama_cpp | train_lora."""
+    action = str(payload.get("action") or "").strip().lower()
+    try:
+        return setup_job_manager.start_job(action, payload)
+    except Exception as e:
+        return JSONResponse(status_code=400, content={"status": "error", "error": str(e)})
+
+
+@app.get("/api/evolution/setup/status")
+@app.get("/api/evolution/setup/status/{job_id}")
+def get_evolution_setup_status(job_id: Optional[str] = None):
+    """Returns live progress and terminal logs for an active setup/training shortcut job."""
+    job = setup_job_manager.get_job(job_id)
+    if not job:
+        return {"status": "idle"}
+    if job.get("status") in ("completed", "failed", "cancelled"):
+        job["env_info"] = inspect_export_environment()
+    return job
+
+
+@app.post("/api/evolution/setup/cancel/{job_id}")
+def cancel_evolution_setup_job(job_id: str):
+    """Terminates a running setup or LoRA training job."""
+    return setup_job_manager.cancel_job(job_id)
 
 
 # --- Premise Factory Routes ---
