@@ -50,14 +50,14 @@ def lower_max_complexity(reasoning_type: str, domain: str, drop_point: int) -> O
                     old_max = 5
             except (TypeError, ValueError):
                 old_max = 5
-            new_max = min(old_max, drop_point - 1)
+            new_max = max(1, min(old_max, drop_point - 1))
             cur.execute("""
                 UPDATE complexity_targets
                 SET max_cx = %s
                 WHERE reasoning_type = %s AND domain = %s
             """, (new_max, reasoning_type, domain))
         else:
-            new_max = drop_point - 1
+            new_max = max(1, drop_point - 1)
             cur.execute("""
                 INSERT INTO complexity_targets (reasoning_type, domain, min_cx, max_cx)
                 VALUES (%s, %s, %s, %s)

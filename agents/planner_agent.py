@@ -19,12 +19,27 @@ def fetch_recent_reflections(limit=10):
 
 def insert_task(task_type, description, target_tool):
     conn = get_connection()
-    with conn.cursor(dictionary=True) as cur:
-        cur.execute("""
-            INSERT INTO agent_tasks (id, type, description, target_tool, status)
-            VALUES (%s, %s, %s, %s, 'pending')
-        """, (str(uuid.uuid4()), task_type, description, target_tool))
-        conn.commit()
+    try:
+        with conn.cursor(dictionary=True) as cur:
+            cur.execute("""
+                SELECT 1 AS found
+                FROM agent_tasks
+                WHERE type = %s AND description = %s AND target_tool = %s AND status = 'pending'
+                LIMIT 1
+            """, (task_type, description, target_tool))
+            if cur.fetchone():
+                return False
+            cur.execute("""
+                INSERT INTO agent_tasks (id, type, description, target_tool, status)
+                VALUES (%s, %s, %s, %s, 'pending')
+            """, (str(uuid.uuid4()), task_type, description, target_tool))
+            conn.commit()
+            return True
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 def fetch_newly_mutated_types(limit: int = 5) -> List[str]:
     conn = get_connection()
@@ -73,59 +88,83 @@ def detect_success_clusters(threshold=5, min_accuracy=0.85):
         return cur.fetchall()
 
 
-def adjust_target_band(reasoning_type, domain, lower_cx, upper_cx):
+def _upsert_targets(reasoning_type, domain, lower_cx, upper_cx):
+    """
+    Safely upserts (reasoning_type, domain) into both curriculum_targets and
+    complexity_targets across MySQL and SQLite without tripping MySQL's
+    rowcount==0 behavior on unchanged UPDATE values (error 1062).
+    """
+    lower_cx = max(1, int(lower_cx))
+    upper_cx = max(lower_cx, min(10, int(upper_cx)))
     conn = get_connection()
-    with conn.cursor(dictionary=True) as cur:
-        # 1. Update or insert into curriculum_targets
-        cur.execute("""
-            UPDATE curriculum_targets
-            SET target_min = %s, target_max = %s, updated_at = NOW()
-            WHERE reasoning_type = %s AND domain = %s
-        """, (lower_cx, upper_cx, reasoning_type, domain))
-        if cur.rowcount == 0:
+    try:
+        with conn.cursor(dictionary=True) as cur:
+            # 1. Upsert curriculum_targets
             cur.execute("""
-                INSERT INTO curriculum_targets (reasoning_type, domain, target_min, target_max, updated_at)
-                VALUES (%s, %s, %s, %s, NOW())
-            """, (reasoning_type, domain, lower_cx, upper_cx))
+                SELECT 1 AS found
+                FROM curriculum_targets
+                WHERE reasoning_type = %s AND domain = %s
+                LIMIT 1
+            """, (reasoning_type, domain))
+            if cur.fetchone():
+                cur.execute("""
+                    UPDATE curriculum_targets
+                    SET target_min = %s, target_max = %s, updated_at = NOW()
+                    WHERE reasoning_type = %s AND domain = %s
+                """, (lower_cx, upper_cx, reasoning_type, domain))
+            else:
+                try:
+                    cur.execute("""
+                        INSERT INTO curriculum_targets (reasoning_type, domain, target_min, target_max, updated_at)
+                        VALUES (%s, %s, %s, %s, NOW())
+                    """, (reasoning_type, domain, lower_cx, upper_cx))
+                except Exception:
+                    cur.execute("""
+                        UPDATE curriculum_targets
+                        SET target_min = %s, target_max = %s, updated_at = NOW()
+                        WHERE reasoning_type = %s AND domain = %s
+                    """, (lower_cx, upper_cx, reasoning_type, domain))
 
-        # 2. Sync complexity_targets
-        cur.execute("""
-            UPDATE complexity_targets
-            SET min_cx = %s, max_cx = %s
-            WHERE reasoning_type = %s AND domain = %s
-        """, (lower_cx, upper_cx, reasoning_type, domain))
-        if cur.rowcount == 0:
+            # 2. Upsert complexity_targets
             cur.execute("""
-                INSERT INTO complexity_targets (reasoning_type, domain, min_cx, max_cx, created_at)
-                VALUES (%s, %s, %s, %s, NOW())
-            """, (reasoning_type, domain, lower_cx, upper_cx))
-        conn.commit()
+                SELECT 1 AS found
+                FROM complexity_targets
+                WHERE reasoning_type = %s AND domain = %s
+                LIMIT 1
+            """, (reasoning_type, domain))
+            if cur.fetchone():
+                cur.execute("""
+                    UPDATE complexity_targets
+                    SET min_cx = %s, max_cx = %s
+                    WHERE reasoning_type = %s AND domain = %s
+                """, (lower_cx, upper_cx, reasoning_type, domain))
+            else:
+                try:
+                    cur.execute("""
+                        INSERT INTO complexity_targets (reasoning_type, domain, min_cx, max_cx, created_at)
+                        VALUES (%s, %s, %s, %s, NOW())
+                    """, (reasoning_type, domain, lower_cx, upper_cx))
+                except Exception:
+                    cur.execute("""
+                        UPDATE complexity_targets
+                        SET min_cx = %s, max_cx = %s
+                        WHERE reasoning_type = %s AND domain = %s
+                    """, (lower_cx, upper_cx, reasoning_type, domain))
+
+            conn.commit()
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def adjust_target_band(reasoning_type, domain, lower_cx, upper_cx):
+    _upsert_targets(reasoning_type, domain, lower_cx, upper_cx)
+
 
 def update_curriculum_target(reasoning_type, domain, new_min, new_max):
-    conn = get_connection()
-    with conn.cursor(dictionary=True) as cur:
-        cur.execute("""
-            UPDATE curriculum_targets
-            SET target_min = %s, target_max = %s, updated_at = NOW()
-            WHERE reasoning_type = %s AND domain = %s
-        """, (new_min, new_max, reasoning_type, domain))
-        if cur.rowcount == 0:
-            cur.execute("""
-                INSERT INTO curriculum_targets (reasoning_type, domain, target_min, target_max, updated_at)
-                VALUES (%s, %s, %s, %s, NOW())
-            """, (reasoning_type, domain, new_min, new_max))
-
-        cur.execute("""
-            UPDATE complexity_targets
-            SET min_cx = %s, max_cx = %s
-            WHERE reasoning_type = %s AND domain = %s
-        """, (new_min, new_max, reasoning_type, domain))
-        if cur.rowcount == 0:
-            cur.execute("""
-                INSERT INTO complexity_targets (reasoning_type, domain, min_cx, max_cx, created_at)
-                VALUES (%s, %s, %s, %s, NOW())
-            """, (reasoning_type, domain, new_min, new_max))
-        conn.commit()        
+    _upsert_targets(reasoning_type, domain, new_min, new_max)
 
 
 def run_85_percent_homeostat(cycle_id=None):

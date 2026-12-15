@@ -417,13 +417,15 @@ def get_connection():
 
         try:
             import pymysql
+            from pymysql.constants import CLIENT
             raw_conn = pymysql.connect(
                 host=host,
                 user=user,
                 password=password,
                 database=database,
                 charset="utf8mb4",
-                connect_timeout=3
+                connect_timeout=3,
+                client_flag=CLIENT.FOUND_ROWS,
             )
             return PyMySQLWrapper(raw_conn)
         except Exception:
