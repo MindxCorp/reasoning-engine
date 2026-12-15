@@ -704,7 +704,30 @@ function initExportControls() {
       }
     });
   }
+
+  // Conditional credential & tag pre-flight listeners (quiet until checked)
+  const preflightTriggers = [
+    ["export-ollama-push", "change"],
+    ["export-ollama-create", "change"],
+    ["export-push-hf", "change"],
+    ["export-hf-private", "change"],
+    ["export-ollama-tag", "input"],
+    ["export-hf-repo", "input"],
+    ["export-hf-token", "input"],
+  ];
+  preflightTriggers.forEach(([id, evt]) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener(evt, () => updatePublishPreflightUI(true));
+  });
+
+  const btnSaveHf = document.getElementById("btn-save-hf-token");
+  if (btnSaveHf) btnSaveHf.addEventListener("click", saveExportHfToken);
+
+  const btnVerifyCreds = document.getElementById("btn-verify-export-creds");
+  if (btnVerifyCreds) btnVerifyCreds.addEventListener("click", verifyExportCredentials);
+
   updateExportModeUI();
+  updatePublishPreflightUI(true);
 }
 
 function updateExportModeUI() {
@@ -771,6 +794,8 @@ function fetchExportInfo() {
       }
 
       renderExportHistory(info.existing_exports || []);
+      syncHfTokenPlaceholder(info);
+      updatePublishPreflightUI(false);
     })
     .catch(err => {
       if (strip) strip.innerHTML = `<span class="export-pill warn">⚠️ Failed to inspect export environment: ${escapeHtml(err.message)}</span>`;
@@ -830,6 +855,286 @@ function renderExportHistory(exportsList) {
     .join("");
 }
 
+function syncHfTokenPlaceholder(info) {
+  const tokInput = document.getElementById("export-hf-token");
+  const tokStatus = document.getElementById("export-hf-token-status");
+  const t = (info && info.tools) || {};
+  if (tokInput) {
+    if (t.has_hf_token && t.hf_token_masked) {
+      tokInput.placeholder = `Saved (${t.hf_token_source}): ${t.hf_token_masked} — leave blank to keep`;
+    } else {
+      tokInput.placeholder = "hf_... (Write permission required for upload)";
+    }
+  }
+  if (tokStatus) {
+    if (t.has_hf_token) {
+      tokStatus.innerHTML = `✅ Token detected via <code>${escapeHtml(t.hf_token_source || "env")}</code> (<code>${escapeHtml(t.hf_token_masked || "***")}</code>).`;
+    } else {
+      tokStatus.innerHTML = `Paste a Hugging Face <strong>Write</strong> token and click <strong>Save to .env</strong> (stored only in local gitignored <code>.env</code>).`;
+    }
+  }
+}
+
+function updatePublishPreflightUI(clearVerifyBox = false) {
+  const pushOllama = document.getElementById("export-ollama-push")?.checked || false;
+  const createOllama = document.getElementById("export-ollama-create")?.checked || false;
+  const pushHf = document.getElementById("export-push-hf")?.checked || false;
+  const hfPrivate = document.getElementById("export-hf-private")?.checked || false;
+
+  const panel = document.getElementById("export-cred-panel");
+  const hfSec = document.getElementById("export-hf-cred-section");
+  const olSec = document.getElementById("export-ollama-cred-section");
+  const verifyBox = document.getElementById("export-verify-result");
+
+  if (!panel) return;
+
+  const showHf = pushHf || hfPrivate;
+  const showOllama = pushOllama;
+
+  // Stay completely hidden until one of the publishing checkboxes is checked
+  if (!showHf && !showOllama) {
+    panel.classList.add("hidden");
+    if (verifyBox) {
+      verifyBox.classList.add("hidden");
+      verifyBox.innerHTML = "";
+    }
+    return;
+  }
+
+  panel.classList.remove("hidden");
+  if (clearVerifyBox && verifyBox) {
+    verifyBox.classList.add("hidden");
+    verifyBox.innerHTML = "";
+  }
+
+  const t = (exportEnvInfo && exportEnvInfo.tools) || {};
+
+  // --- Hugging Face live pre-flight checks ---
+  if (hfSec) {
+    hfSec.classList.toggle("hidden", !showHf);
+    if (showHf) {
+      const hfItems = [];
+      const inlineToken = (document.getElementById("export-hf-token")?.value || "").trim();
+      const hasToken = Boolean(inlineToken || t.has_hf_token);
+      const repoId = (document.getElementById("export-hf-repo")?.value || "").trim();
+      const repoValid = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repoId);
+
+      if (hfPrivate && !pushHf) {
+        hfItems.push({
+          level: "info",
+          text: "ℹ️ 'Create as Private' sets PRIVATE=True in push_to_hub.py. Check 'Upload bundle to Hugging Face Hub' to upload automatically.",
+        });
+      }
+      if (pushHf) {
+        if (hasToken) {
+          hfItems.push({
+            level: "ok",
+            text: inlineToken
+              ? "✅ Inline Hugging Face token entered (will be saved to .env)."
+              : `✅ HF token found (${t.hf_token_source || ".env"}: ${t.hf_token_masked || "***"}) — click Verify Credentials to test Write access.`,
+          });
+        } else {
+          hfItems.push({
+            level: "error",
+            text: "❌ Missing HF_API_TOKEN in .env (and no HF CLI cache). Paste a Hugging Face Write token above and save it.",
+          });
+        }
+
+        if (!repoId) {
+          hfItems.push({
+            level: "warn",
+            text: "⚠️ Target Hugging Face Repo ID is empty (expected 'username-or-org/repo-name').",
+          });
+        } else if (!repoValid) {
+          hfItems.push({
+            level: "error",
+            text: `❌ Invalid Hugging Face Repo ID '${repoId}' (expected 'username-or-org/repo-name').`,
+          });
+        } else {
+          hfItems.push({
+            level: "ok",
+            text: `✅ Hugging Face Repo ID format valid: ${repoId}`,
+          });
+        }
+
+        if (t.huggingface_hub === false) {
+          hfItems.push({
+            level: "error",
+            text: "❌ `huggingface_hub` is not installed (`pip install huggingface_hub`).",
+          });
+        }
+      }
+
+      const hfChecksEl = document.getElementById("export-hf-checks");
+      if (hfChecksEl) {
+        hfChecksEl.innerHTML = hfItems
+          .map(it => `<div class="export-check-item ${it.level}">${escapeHtml(it.text)}</div>`)
+          .join("");
+      }
+    }
+  }
+
+  // --- Ollama Registry live pre-flight checks ---
+  if (olSec) {
+    olSec.classList.toggle("hidden", !showOllama);
+    if (showOllama) {
+      const olItems = [];
+      const tag = (document.getElementById("export-ollama-tag")?.value || "").trim();
+      const hasNamespace = tag.includes("/") && !tag.includes(" ") && tag.split("/")[0].length > 0 && tag.split("/")[1].length > 0;
+
+      if (t.ollama_cli === false) {
+        olItems.push({ level: "error", text: "❌ `ollama` CLI not found on PATH." });
+      } else {
+        olItems.push({ level: "ok", text: "✅ `ollama` CLI available (uses ~/.ollama/id_ed25519 keypair, no .env API key needed)." });
+      }
+
+      if (t.ollama_key_exists === false) {
+        olItems.push({
+          level: "warn",
+          text: `⚠️ Local Ollama Ed25519 keypair not found (${t.ollama_pub_key_path || "~/.ollama/id_ed25519.pub"}). Run 'ollama signin' first.`,
+        });
+      } else if (t.ollama_key_exists) {
+        olItems.push({
+          level: "ok",
+          text: `✅ Local Ollama Ed25519 keypair found — ensure id_ed25519.pub is registered on ollama.com/settings/keys.`,
+        });
+      }
+
+      if (!hasNamespace) {
+        olItems.push({
+          level: "warn",
+          text: `⚠️ Ollama Registry push requires a namespaced tag: '<ollama-username>/<model>:<tag>' (current: '${tag || "empty"}').`,
+        });
+      } else {
+        olItems.push({
+          level: "ok",
+          text: `✅ Namespaced Ollama tag format valid: ${tag}`,
+        });
+      }
+
+      if (!createOllama) {
+        olItems.push({
+          level: "info",
+          text: "ℹ️ Tip: Check 'Run ollama create locally' too unless this tag already exists in your local Ollama store.",
+        });
+      }
+
+      const olChecksEl = document.getElementById("export-ollama-checks");
+      if (olChecksEl) {
+        olChecksEl.innerHTML = olItems
+          .map(it => `<div class="export-check-item ${it.level}">${escapeHtml(it.text)}</div>`)
+          .join("");
+      }
+    }
+  }
+}
+
+function saveExportHfToken() {
+  const input = document.getElementById("export-hf-token");
+  const btn = document.getElementById("btn-save-hf-token");
+  const token = (input?.value || "").trim();
+  if (!token) {
+    alert("Please enter a Hugging Face token (hf_...) first.");
+    return;
+  }
+
+  btn.disabled = true;
+  btn.innerText = "⏳ Saving...";
+  fetch(`${API_BASE}/evolution/export/save-hf-token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hf_api_token: token }),
+  })
+    .then(res => res.json())
+    .then(data => {
+      if (data.status === "error") {
+        alert(`Failed to save HF token: ${data.error}`);
+        return;
+      }
+      if (!exportEnvInfo) exportEnvInfo = { tools: {} };
+      if (!exportEnvInfo.tools) exportEnvInfo.tools = {};
+      exportEnvInfo.tools.has_hf_token = true;
+      exportEnvInfo.tools.hf_token_masked = data.hf_token_masked;
+      exportEnvInfo.tools.hf_token_source = data.hf_token_source;
+      input.value = "";
+      syncHfTokenPlaceholder(exportEnvInfo);
+      renderExportReadiness(exportEnvInfo);
+      updatePublishPreflightUI(false);
+    })
+    .catch(err => alert(`Error saving HF token: ${err.message}`))
+    .finally(() => {
+      btn.disabled = false;
+      btn.innerText = "💾 Save to .env";
+    });
+}
+
+function verifyExportCredentials() {
+  const checkHf = Boolean(
+    document.getElementById("export-push-hf")?.checked ||
+    document.getElementById("export-hf-private")?.checked
+  );
+  const checkOllama = Boolean(document.getElementById("export-ollama-push")?.checked);
+  if (!checkHf && !checkOllama) return;
+
+  const btn = document.getElementById("btn-verify-export-creds");
+  const box = document.getElementById("export-verify-result");
+  const inlineToken = (document.getElementById("export-hf-token")?.value || "").trim();
+
+  btn.disabled = true;
+  btn.innerText = "⏳ Verifying...";
+  box.classList.remove("hidden");
+  box.innerHTML = `<div class="export-check-item info">⏳ Running live credential &amp; target verification...</div>`;
+
+  fetch(`${API_BASE}/evolution/export/verify-credentials`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      check_hf: checkHf,
+      check_ollama: checkOllama,
+      hf_repo_id: (document.getElementById("export-hf-repo")?.value || "").trim(),
+      ollama_tag: (document.getElementById("export-ollama-tag")?.value || "").trim(),
+      hf_api_token: inlineToken,
+      save_hf_token: Boolean(inlineToken),
+    }),
+  })
+    .then(res => res.json())
+    .then(data => {
+      const items = [];
+      if (data.hf && Array.isArray(data.hf.checks)) {
+        data.hf.checks.forEach(c => items.push({ prefix: "[HF] ", level: c.level, msg: c.message }));
+        if (data.hf.has_token && exportEnvInfo && exportEnvInfo.tools) {
+          exportEnvInfo.tools.has_hf_token = true;
+          exportEnvInfo.tools.hf_token_masked = data.hf.token_masked;
+          exportEnvInfo.tools.hf_token_source = data.hf.token_source;
+          if (inlineToken) {
+            document.getElementById("export-hf-token").value = "";
+            syncHfTokenPlaceholder(exportEnvInfo);
+            renderExportReadiness(exportEnvInfo);
+          }
+        }
+      }
+      if (data.ollama && Array.isArray(data.ollama.checks)) {
+        data.ollama.checks.forEach(c => items.push({ prefix: "[Ollama] ", level: c.level, msg: c.message }));
+      }
+      if (items.length === 0) {
+        items.push({ prefix: "", level: "error", msg: data.error || "No verification checks returned." });
+      }
+      box.innerHTML = items
+        .map(it => {
+          const icon = it.level === "ok" ? "✅ " : it.level === "warn" ? "⚠️ " : "❌ ";
+          return `<div class="export-check-item ${it.level}">${icon}${escapeHtml(it.prefix + it.msg)}</div>`;
+        })
+        .join("");
+    })
+    .catch(err => {
+      box.innerHTML = `<div class="export-check-item error">❌ Verification request failed: ${escapeHtml(err.message)}</div>`;
+    })
+    .finally(() => {
+      btn.disabled = false;
+      btn.innerText = "🔍 Verify Credentials";
+    });
+}
+
 function startModelExport() {
   const btnRun = document.getElementById("btn-run-export");
   const progBox = document.getElementById("export-progress-box");
@@ -857,6 +1162,8 @@ function startModelExport() {
     push_to_ollama: document.getElementById("export-ollama-push").checked,
     push_to_hf: document.getElementById("export-push-hf").checked,
     hf_private: document.getElementById("export-hf-private").checked,
+    hf_api_token: (document.getElementById("export-hf-token")?.value || "").trim(),
+    save_hf_token: true,
   };
 
   btnRun.disabled = true;

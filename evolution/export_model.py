@@ -251,6 +251,252 @@ def list_existing_exports() -> List[Dict[str, Any]]:
     return items[:15]
 
 
+def _mask_secret(val: str) -> str:
+    if not val:
+        return ""
+    if len(val) > 12:
+        return f"{val[:6]}...{val[-4:]}"
+    return "***"
+
+
+def resolve_hf_token(override_token: str = "") -> Tuple[str, str]:
+    """
+    Resolves a Hugging Face token in priority order:
+    1. Explicit inline override token
+    2. `HF_API_TOKEN` in environment / `.env`
+    3. `HF_TOKEN` in environment / `.env`
+    4. Cached Hugging Face CLI login token (`~/.cache/huggingface/token`)
+    Returns `(token, source)`.
+    """
+    if override_token and override_token.strip():
+        return override_token.strip(), "inline_input"
+
+    env_api = (os.getenv("HF_API_TOKEN") or "").strip()
+    if env_api:
+        return env_api, "env:HF_API_TOKEN"
+
+    env_tok = (os.getenv("HF_TOKEN") or "").strip()
+    if env_tok:
+        return env_tok, "env:HF_TOKEN"
+
+    hf_home = Path(os.getenv("HF_HOME", str(Path.home() / ".cache" / "huggingface")))
+    token_file = hf_home / "token"
+    if token_file.exists():
+        try:
+            cached = token_file.read_text(encoding="utf-8").strip()
+            if cached:
+                return cached, "hf_cli_cache"
+        except Exception:
+            pass
+
+    return "", "missing"
+
+
+def save_hf_token_to_env(token: str) -> Dict[str, Any]:
+    """Saves `HF_API_TOKEN` cleanly to `.env` and updates the live process environment."""
+    cleaned = (token or "").strip()
+    if not cleaned:
+        raise ValueError("Hugging Face token cannot be empty.")
+
+    from llm.mind_interface import persist_env_updates
+
+    os.environ["HF_API_TOKEN"] = cleaned
+    persisted = persist_env_updates({"HF_API_TOKEN": cleaned})
+    return {
+        "status": "saved",
+        "persisted_to_env": persisted,
+        "has_hf_token": True,
+        "hf_token_masked": _mask_secret(cleaned),
+        "hf_token_source": "env:HF_API_TOKEN",
+    }
+
+
+def inspect_ollama_auth() -> Dict[str, Any]:
+    """Checks local Ollama CLI and Ed25519 keypair used by `ollama push`."""
+    ollama_bin = shutil.which("ollama")
+    ollama_dir = Path.home() / ".ollama"
+    priv_key = ollama_dir / "id_ed25519"
+    pub_key = ollama_dir / "id_ed25519.pub"
+    pub_preview = ""
+    if pub_key.exists():
+        try:
+            raw_pub = pub_key.read_text(encoding="utf-8").strip()
+            pub_preview = raw_pub[:44] + ("..." if len(raw_pub) > 44 else "")
+        except Exception:
+            pass
+    return {
+        "ollama_cli": bool(ollama_bin),
+        "ollama_path": ollama_bin,
+        "keypair_exists": priv_key.exists() and pub_key.exists(),
+        "priv_key_exists": priv_key.exists(),
+        "pub_key_exists": pub_key.exists(),
+        "pub_key_path": str(pub_key),
+        "pub_key_preview": pub_preview,
+    }
+
+
+def validate_ollama_tag_for_push(tag: str) -> Tuple[bool, str]:
+    """`ollama push` requires a namespaced tag: `<ollama-username>/<model>[:tag]`."""
+    t = (tag or "").strip()
+    if not t:
+        return False, "Target Ollama Model Tag is empty."
+    if " " in t:
+        return False, "Ollama tag cannot contain spaces."
+    if "/" not in t:
+        return False, f"Tag '{t}' has no namespace. `ollama push` requires '<ollama-username>/<model>:<tag>' (e.g. 'mindxcorp/mind-reasoner:latest')."
+    ns, rest = t.split("/", 1)
+    if not ns or not rest or rest.startswith(":"):
+        return False, f"Invalid namespaced Ollama tag '{t}'."
+    return True, f"Valid namespaced Ollama tag '{t}'."
+
+
+def validate_hf_repo_id(repo_id: str) -> Tuple[bool, str]:
+    """Validates Hugging Face repo ID format (`namespace/repo-name`)."""
+    r = (repo_id or "").strip()
+    if not r:
+        return False, "Target Hugging Face Repo ID is required (e.g. 'MindxCorp/mind-reasoner-14b-gguf')."
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$", r):
+        return False, f"Invalid Hugging Face Repo ID '{r}'. Expected 'username-or-org/repo-name'."
+    return True, f"Valid Hugging Face Repo ID '{r}'."
+
+
+def verify_publish_credentials(
+    check_hf: bool = False,
+    check_ollama: bool = False,
+    hf_repo_id: str = "",
+    ollama_tag: str = "",
+    hf_token_override: str = "",
+) -> Dict[str, Any]:
+    """
+    Runs live pre-flight credential & target validation ONLY for the selected
+    publishing targets (`check_hf` and/or `check_ollama`).
+    """
+    result: Dict[str, Any] = {
+        "ok": True,
+        "hf": None,
+        "ollama": None,
+    }
+
+    if check_hf:
+        hf_checks: List[Dict[str, str]] = []
+        hf_ok = True
+        has_hub = _has_module("huggingface_hub")
+        if has_hub:
+            hf_checks.append({"level": "ok", "message": "`huggingface_hub` package is installed."})
+        else:
+            hf_ok = False
+            hf_checks.append({"level": "error", "message": "`huggingface_hub` is not installed (`pip install huggingface_hub`)."})
+
+        repo_ok, repo_msg = validate_hf_repo_id(hf_repo_id)
+        hf_checks.append({"level": "ok" if repo_ok else "error", "message": repo_msg})
+        if not repo_ok:
+            hf_ok = False
+
+        token, source = resolve_hf_token(hf_token_override)
+        user_info: Dict[str, Any] = {}
+        if not token:
+            hf_ok = False
+            hf_checks.append({
+                "level": "error",
+                "message": "No Hugging Face token found. Add a Write token to `HF_API_TOKEN` in `.env` (or paste it above and click Save).",
+            })
+        else:
+            hf_checks.append({
+                "level": "ok",
+                "message": f"Token loaded from {source} ({_mask_secret(token)}).",
+            })
+            if has_hub:
+                try:
+                    from huggingface_hub import HfApi  # type: ignore
+
+                    api = HfApi(token=token)
+                    who = api.whoami()
+                    username = who.get("name") or who.get("fullname") or "authenticated-user"
+                    orgs = [o.get("name") for o in (who.get("orgs") or []) if isinstance(o, dict) and o.get("name")]
+                    auth_meta = who.get("auth") or {}
+                    access_token = auth_meta.get("accessToken") or {}
+                    role = str(access_token.get("role") or "").lower()
+                    user_info = {"username": username, "orgs": orgs, "role": role or "unknown"}
+
+                    if role == "read":
+                        hf_ok = False
+                        hf_checks.append({
+                            "level": "error",
+                            "message": f"Authenticated as @{username}, but token role is READ-ONLY. A Write or fine-grained repo-write token is required to create/upload models.",
+                        })
+                    else:
+                        role_note = f" (role: {role})" if role else ""
+                        org_note = f" | orgs: {', '.join(orgs)}" if orgs else ""
+                        hf_checks.append({
+                            "level": "ok",
+                            "message": f"Authenticated to Hugging Face Hub as @{username}{role_note}{org_note}.",
+                        })
+                except Exception as e:
+                    hf_ok = False
+                    hf_checks.append({
+                        "level": "error",
+                        "message": f"Hugging Face token verification failed: {str(e)[:220]}",
+                    })
+
+        result["hf"] = {
+            "ok": hf_ok,
+            "has_token": bool(token),
+            "token_masked": _mask_secret(token),
+            "token_source": source,
+            "user": user_info,
+            "checks": hf_checks,
+        }
+        if not hf_ok:
+            result["ok"] = False
+
+    if check_ollama:
+        ol_checks: List[Dict[str, str]] = []
+        ol_ok = True
+        ol_auth = inspect_ollama_auth()
+
+        if ol_auth["ollama_cli"]:
+            ver_text = ""
+            try:
+                proc = subprocess.run([ol_auth["ollama_path"], "--version"], capture_output=True, text=True, timeout=5)
+                ver_text = (proc.stdout or proc.stderr or "").strip()
+            except Exception:
+                pass
+            ol_checks.append({
+                "level": "ok",
+                "message": f"Ollama CLI found ({ver_text or ol_auth['ollama_path']}).",
+            })
+        else:
+            ol_ok = False
+            ol_checks.append({"level": "error", "message": "Ollama CLI not found on PATH."})
+
+        if ol_auth["keypair_exists"]:
+            ol_checks.append({
+                "level": "ok",
+                "message": f"Local Ollama Ed25519 keypair found ({ol_auth['pub_key_preview']}). Ensure this public key is added at ollama.com/settings/keys (or run `ollama signin`).",
+            })
+        else:
+            ol_ok = False
+            ol_checks.append({
+                "level": "error",
+                "message": f"Local Ollama keypair not found at {ol_auth['pub_key_path']}. Start Ollama once or run `ollama signin` to generate and link your key.",
+            })
+
+        tag_ok, tag_msg = validate_ollama_tag_for_push(ollama_tag)
+        ol_checks.append({"level": "ok" if tag_ok else "error", "message": tag_msg})
+        if not tag_ok:
+            ol_ok = False
+
+        result["ollama"] = {
+            "ok": ol_ok,
+            "auth": ol_auth,
+            "checks": ol_checks,
+        }
+        if not ol_ok:
+            result["ok"] = False
+
+    return result
+
+
 def inspect_export_environment() -> Dict[str, Any]:
     """Returns full readiness telemetry for the Mission Control Export popup."""
     manifest = load_manifest()
@@ -273,7 +519,7 @@ def inspect_export_environment() -> Dict[str, Any]:
     has_transformers = _has_module("transformers")
     has_peft = _has_module("peft")
     has_hf_hub = _has_module("huggingface_hub")
-    ollama_bin = shutil.which("ollama")
+    ollama_auth = inspect_ollama_auth()
 
     cuda_available = False
     gpu_name = ""
@@ -287,7 +533,8 @@ def inspect_export_environment() -> Dict[str, Any]:
         except Exception:
             pass
 
-    has_hf_token = bool(os.getenv("HF_API_TOKEN") or os.getenv("HF_TOKEN"))
+    hf_token, hf_token_source = resolve_hf_token()
+    has_hf_token = bool(hf_token)
     active_profile = os.getenv("LORA_PROFILE", os.getenv("TRAINING_LLM_PROFILE", "reasoning")).lower()
     suggested_name = _sanitize_slug(f"mind-reasoner-gen-{gen_num}-{active_profile}")
 
@@ -305,11 +552,16 @@ def inspect_export_environment() -> Dict[str, Any]:
             "huggingface_hub": has_hf_hub,
             "cuda_available": cuda_available,
             "gpu_name": gpu_name,
-            "ollama_cli": bool(ollama_bin),
-            "ollama_path": ollama_bin,
+            "ollama_cli": ollama_auth["ollama_cli"],
+            "ollama_path": ollama_auth["ollama_path"],
+            "ollama_key_exists": ollama_auth["keypair_exists"],
+            "ollama_pub_key_path": ollama_auth["pub_key_path"],
+            "ollama_pub_key_preview": ollama_auth["pub_key_preview"],
             "convert_hf_to_gguf": llama_tools["convert_hf_to_gguf"],
             "llama_quantize": llama_tools["llama_quantize"],
             "has_hf_token": has_hf_token,
+            "hf_token_masked": _mask_secret(hf_token),
+            "hf_token_source": hf_token_source,
         },
         "defaults": {
             "export_name": suggested_name,
@@ -793,6 +1045,9 @@ def run_export(
         ollama_bin = shutil.which("ollama")
         if not ollama_bin:
             raise FileNotFoundError("`ollama` CLI was not found on PATH; cannot run `ollama push`.")
+        tag_ok, tag_msg = validate_ollama_tag_for_push(cfg.ollama_tag)
+        if not tag_ok:
+            raise ValueError(tag_msg)
         _log("ollama", 96, f"Pushing '{cfg.ollama_tag}' to Ollama Registry...")
         proc = subprocess.run([ollama_bin, "push", cfg.ollama_tag], capture_output=True, text=True)
         if proc.returncode != 0:
@@ -803,14 +1058,15 @@ def run_export(
     if cfg.push_to_hf:
         if not _has_module("huggingface_hub"):
             raise RuntimeError("`huggingface_hub` is not installed (`pip install huggingface_hub`).")
-        if not cfg.hf_repo_id.strip():
-            raise ValueError("Please specify a Hugging Face Repo ID (e.g. MindxCorp/mind-reasoner-14b-gguf) to upload.")
-        token = os.getenv("HF_API_TOKEN") or os.getenv("HF_TOKEN")
+        repo_ok, repo_msg = validate_hf_repo_id(cfg.hf_repo_id)
+        if not repo_ok:
+            raise ValueError(repo_msg)
+        token, token_src = resolve_hf_token()
         if not token:
-            raise RuntimeError("Missing HF_API_TOKEN or HF_TOKEN in .env for Hugging Face upload.")
+            raise RuntimeError("Missing HF_API_TOKEN or HF_TOKEN in .env (and no HF CLI cached token) for Hugging Face upload.")
         from huggingface_hub import HfApi  # type: ignore
 
-        _log("hf_upload", 98, f"Uploading bundle to Hugging Face Hub: {cfg.hf_repo_id}...")
+        _log("hf_upload", 98, f"Uploading bundle to Hugging Face Hub: {cfg.hf_repo_id} (auth={token_src})...")
         api = HfApi(token=token)
         api.create_repo(repo_id=cfg.hf_repo_id, repo_type="model", private=cfg.hf_private, exist_ok=True)
         api.upload_folder(

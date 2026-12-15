@@ -489,6 +489,8 @@ from evolution.export_model import (
     export_job_manager,
     inspect_export_environment,
     list_existing_exports,
+    save_hf_token_to_env,
+    verify_publish_credentials,
 )
 
 
@@ -498,10 +500,51 @@ def get_model_export_info():
     return inspect_export_environment()
 
 
+@app.post("/api/evolution/export/save-hf-token")
+def save_export_hf_token(payload: Dict[str, Any] = Body(...)):
+    """Saves `HF_API_TOKEN` safely to `.env` without returning the raw token."""
+    token = str(payload.get("hf_api_token") or "").strip()
+    if not token:
+        return JSONResponse(status_code=400, content={"status": "error", "error": "Hugging Face token cannot be empty."})
+    try:
+        return save_hf_token_to_env(token)
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"status": "error", "error": str(e)})
+
+
+@app.post("/api/evolution/export/verify-credentials")
+def verify_export_credentials(payload: Dict[str, Any] = Body(...)):
+    """Runs live pre-flight verification ONLY for the selected publishing target(s)."""
+    check_hf = bool(payload.get("check_hf", False))
+    check_ollama = bool(payload.get("check_ollama", False))
+    hf_repo_id = str(payload.get("hf_repo_id") or "").strip()
+    ollama_tag = str(payload.get("ollama_tag") or "").strip()
+    hf_token = str(payload.get("hf_api_token") or "").strip()
+    save_token = bool(payload.get("save_hf_token", False))
+
+    if save_token and hf_token:
+        try:
+            save_hf_token_to_env(hf_token)
+        except Exception as e:
+            return JSONResponse(status_code=500, content={"status": "error", "error": f"Failed saving HF token: {e}"})
+
+    return verify_publish_credentials(
+        check_hf=check_hf,
+        check_ollama=check_ollama,
+        hf_repo_id=hf_repo_id,
+        ollama_tag=ollama_tag,
+        hf_token_override=hf_token,
+    )
+
+
 @app.post("/api/evolution/export/run")
 def start_model_export(payload: Dict[str, Any] = Body(...)):
     """Starts an asynchronous model export job (Bundle, LoRA Merge, or Full GGUF + Ollama/HF)."""
     try:
+        inline_hf_token = str(payload.get("hf_api_token") or "").strip()
+        if inline_hf_token and bool(payload.get("save_hf_token", True)):
+            save_hf_token_to_env(inline_hf_token)
+
         cfg = ExportConfig(
             export_mode=str(payload.get("export_mode") or "bundle"),
             profile=str(payload.get("profile") or "reasoning"),

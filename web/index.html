@@ -610,6 +610,39 @@
                 Create Hugging Face repo as Private
               </label>
             </div>
+
+            <!-- Conditional Pre-Flight Credential & Tag Check Panel (Hidden until a publish checkbox is checked) -->
+            <div id="export-cred-panel" class="export-cred-panel hidden">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px;">
+                <strong style="font-size: 0.82rem; color: #fff;">🔐 Publishing Pre-Flight &amp; Credential Check</strong>
+                <button id="btn-verify-export-creds" type="button" class="btn-xs" style="border-color: var(--accent-cyan); color: var(--accent-cyan);">
+                  🔍 Verify Credentials
+                </button>
+              </div>
+
+              <!-- Hugging Face Token & Checks (Shown only when HF Upload or HF Private is checked) -->
+              <div id="export-hf-cred-section" class="hidden" style="margin-bottom: 10px;">
+                <div class="form-group" style="margin-bottom: 6px;">
+                  <label for="export-hf-token">Hugging Face Write Token (<code>HF_API_TOKEN</code> in <code>.env</code>):</label>
+                  <div class="input-with-button">
+                    <input type="password" id="export-hf-token" class="form-input" placeholder="hf_... (Write permission required for upload)" />
+                    <button id="btn-save-hf-token" type="button" class="btn btn-outline" style="padding: 6px 12px; font-size: 0.78rem; white-space: nowrap;">
+                      💾 Save to .env
+                    </button>
+                  </div>
+                  <small id="export-hf-token-status" class="field-hint"></small>
+                </div>
+                <div id="export-hf-checks" class="export-check-list"></div>
+              </div>
+
+              <!-- Ollama Registry Checks (Shown only when Push to Ollama Registry is checked) -->
+              <div id="export-ollama-cred-section" class="hidden">
+                <div id="export-ollama-checks" class="export-check-list"></div>
+              </div>
+
+              <!-- Live Server Verification Output -->
+              <div id="export-verify-result" class="export-verify-result hidden"></div>
+            </div>
           </div>
 
           <!-- Live Export Progress & Output -->
