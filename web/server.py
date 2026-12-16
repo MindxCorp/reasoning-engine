@@ -13,6 +13,7 @@ import sys
 import os
 import json
 import time
+import shutil
 import threading
 from pathlib import Path
 from typing import Dict, Any, List, Optional
@@ -31,7 +32,7 @@ import uvicorn
 from db.connect import get_connection
 from utils.state_tracker import get_current_state, update_state
 from cycle_manager import run_next_agent
-from evolution.model_evolver import load_manifest, check_and_evolve_generation
+from evolution.model_evolver import load_manifest, save_manifest, check_and_evolve_generation
 from memory.evolutionary_memory import MEMORY_FILE
 from tasks.tasks import get_task_by_id
 from llm.mind_interface import get_llm_config, set_llm_config, fetch_ollama_models
@@ -318,6 +319,259 @@ def reset_metrics():
         "status": "metrics_reset",
         "message": "Performance metrics and attempts reset to clean baseline (backup saved to student_attempts_dev_backup).",
         "new_cycle_id": new_cycle_id
+    }
+
+
+PURGEABLE_DB_TABLES = [
+    "student_attempts",
+    "student_attempts_dev_backup",
+    "distillation_dataset",
+    "task_queue",
+    "tester_log",
+    "cycle_log",
+    "reflection_log",
+    "agent_trace_log",
+    "agent_tasks",
+    "task_performance",
+    "reasoning_evolution",
+    "curriculum_targets",
+    "complexity_targets",
+    "principal_decisions",
+    "tool_reflections",
+]
+
+
+def _dir_stats(path: Path) -> Dict[str, Any]:
+    if not path.exists():
+        return {"exists": False, "items": 0, "size_mb": 0.0}
+    total_bytes = 0
+    file_count = 0
+    for p in path.rglob("*"):
+        if p.is_file():
+            file_count += 1
+            try:
+                total_bytes += p.stat().st_size
+            except OSError:
+                pass
+    top_entries = len(list(path.iterdir()))
+    return {
+        "exists": True,
+        "entries": top_entries,
+        "files": file_count,
+        "size_mb": round(total_bytes / (1024 * 1024), 2),
+    }
+
+
+def _dataset_files_to_purge() -> List[Path]:
+    datasets_dir = ROOT_DIR / "datasets"
+    if not datasets_dir.exists():
+        return []
+    out: List[Path] = []
+    for ext in ("*.jsonl", "*.json", "*.csv", "*.parquet"):
+        out.extend(datasets_dir.glob(ext))
+    return sorted(set(out))
+
+
+@app.get("/api/system/purge-preview")
+def get_purge_preview():
+    """Returns a live inventory of all collected data, distilled files, LoRA checkpoints, and exports that a full wipe will remove."""
+    db_counts: Dict[str, int] = {}
+    total_db_rows = 0
+    conn = get_connection()
+    try:
+        with conn.cursor(dictionary=True) as cur:
+            for tbl in PURGEABLE_DB_TABLES:
+                try:
+                    cur.execute(f"SELECT COUNT(*) AS cnt FROM {tbl}")
+                    row = cur.fetchone()
+                    cnt = int(row["cnt"] if isinstance(row, dict) else row[0]) if row else 0
+                except Exception:
+                    cnt = 0
+                if cnt > 0:
+                    db_counts[tbl] = cnt
+                    total_db_rows += cnt
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    dataset_files = _dataset_files_to_purge()
+    dataset_bytes = sum((f.stat().st_size for f in dataset_files if f.exists()), 0)
+
+    mem_files = [
+        ROOT_DIR / "memory" / "evolutionary_exemplars.json",
+        ROOT_DIR / "memory" / "task_buffers.json",
+    ]
+    existing_mem = [f.name for f in mem_files if f.exists()]
+
+    checkpoints_stats = _dir_stats(ROOT_DIR / "evolution" / "checkpoints")
+    exports_stats = _dir_stats(ROOT_DIR / "evolution" / "exports")
+
+    evo_artifacts = []
+    for rel in ("evolution/generation_manifest.json", "evolution/Modelfile", "evolution/train_lora.py"):
+        if (ROOT_DIR / rel).exists():
+            evo_artifacts.append(rel)
+
+    manifest = load_manifest()
+
+    return {
+        "current_generation": manifest.get("current_generation", "Mind-Gen-0"),
+        "db_tables": db_counts,
+        "total_db_rows": total_db_rows,
+        "dataset_files": [f.name for f in dataset_files],
+        "dataset_size_mb": round(dataset_bytes / (1024 * 1024), 2),
+        "memory_files": existing_mem,
+        "checkpoints": checkpoints_stats,
+        "exports": exports_stats,
+        "evolution_artifacts": evo_artifacts,
+        "preserved": [
+            ".env (API keys & LLM settings)",
+            "evolution/llama.cpp/ (GGUF conversion tools)",
+            "All 12 reasoning types, 8 curriculum domains & 4 active tools",
+            "Source code & Premise Factory workbench",
+        ],
+    }
+
+
+@app.post("/api/system/purge-all")
+def purge_all_collected_data(payload: Dict[str, Any] = Body(...)):
+    """
+    Permanent factory wipe of all collected Q&As, telemetry, distilled datasets,
+    evolutionary memory, generation history, trained LoRA checkpoints, and
+    (optionally) exported bundles. Requires `{"confirm": "PURGE"}`.
+    Preserves `.env`, `evolution/llama.cpp/`, core reference tables, and source code.
+    """
+    confirm = str(payload.get("confirm", "")).strip()
+    if confirm != "PURGE":
+        return JSONResponse(
+            status_code=400,
+            content={"error": "Confirmation required: send {\"confirm\": \"PURGE\"} to execute full data & LoRA wipe."},
+        )
+
+    include_exports = bool(payload.get("include_exports", True))
+
+    # 1. Immediately pause the loop so no background step writes during wipe
+    controller.stop()
+    controller.completed_interactions = 0
+
+    summary: Dict[str, Any] = {
+        "db_rows_deleted": 0,
+        "db_tables_cleared": [],
+        "dataset_files_removed": [],
+        "memory_files_removed": [],
+        "checkpoints_removed": 0,
+        "exports_removed": 0,
+        "evolution_artifacts_removed": [],
+        "errors": [],
+    }
+
+    # 2. Clear all collected/distilled/runtime DB tables (preserve reasoning_types, curriculum_domains, tool_registry, generators)
+    conn = get_connection()
+    try:
+        with conn.cursor(dictionary=True) as cur:
+            for tbl in PURGEABLE_DB_TABLES:
+                try:
+                    cur.execute(f"SELECT COUNT(*) AS cnt FROM {tbl}")
+                    row = cur.fetchone()
+                    cnt = int(row["cnt"] if isinstance(row, dict) else row[0]) if row else 0
+                    cur.execute(f"DELETE FROM {tbl}")
+                    summary["db_rows_deleted"] += cnt
+                    if cnt > 0:
+                        summary["db_tables_cleared"].append(f"{tbl} ({cnt})")
+                except Exception:
+                    pass
+            conn.commit()
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    # 3. Remove generated dataset JSONLs / CSVs / Parquets (keep any .py scripts)
+    for f in _dataset_files_to_purge():
+        try:
+            f.unlink()
+            summary["dataset_files_removed"].append(f.name)
+        except Exception as e:
+            summary["errors"].append(f"datasets/{f.name}: {e}")
+
+    # 4. Remove evolutionary memory caches
+    for mem_path in (
+        ROOT_DIR / "memory" / "evolutionary_exemplars.json",
+        ROOT_DIR / "memory" / "task_buffers.json",
+    ):
+        if mem_path.exists():
+            try:
+                mem_path.unlink()
+                summary["memory_files_removed"].append(mem_path.name)
+            except Exception as e:
+                summary["errors"].append(f"memory/{mem_path.name}: {e}")
+
+    # 5. Remove all trained LoRA checkpoints & step snapshots under evolution/checkpoints/
+    checkpoints_dir = ROOT_DIR / "evolution" / "checkpoints"
+    if checkpoints_dir.exists():
+        for entry in list(checkpoints_dir.iterdir()):
+            try:
+                if entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+                summary["checkpoints_removed"] += 1
+            except Exception as e:
+                summary["errors"].append(f"evolution/checkpoints/{entry.name}: {e}")
+
+    # 6. Optionally remove exported model bundles under evolution/exports/
+    if include_exports:
+        exports_dir = ROOT_DIR / "evolution" / "exports"
+        if exports_dir.exists():
+            for entry in list(exports_dir.iterdir()):
+                try:
+                    if entry.is_dir():
+                        shutil.rmtree(entry)
+                    else:
+                        entry.unlink()
+                    summary["exports_removed"] += 1
+                except Exception as e:
+                    summary["errors"].append(f"evolution/exports/{entry.name}: {e}")
+
+    # 7. Reset generation manifest to clean Mind-Gen-0 and remove auto-generated Modelfile / train_lora.py
+    for rel in ("evolution/Modelfile", "evolution/train_lora.py"):
+        p = ROOT_DIR / rel
+        if p.exists():
+            try:
+                p.unlink()
+                summary["evolution_artifacts_removed"].append(rel)
+            except Exception as e:
+                summary["errors"].append(f"{rel}: {e}")
+
+    try:
+        save_manifest({
+            "current_generation": "Mind-Gen-0",
+            "generation_number": 0,
+            "history": [],
+        })
+        summary["evolution_artifacts_removed"].append("evolution/generation_manifest.json (reset to Mind-Gen-0)")
+    except Exception as e:
+        summary["errors"].append(f"generation_manifest.json: {e}")
+
+    # 8. Reset system_state to a brand-new cycle starting cleanly with teacher_agent
+    import uuid
+    new_cycle_id = str(uuid.uuid4())
+    update_state(cycle_id=new_cycle_id, task_id=None, next_agent="teacher_agent", mode="idle")
+
+    print(
+        f"[DashboardServer] 🧨 FULL PURGE COMPLETE: {summary['db_rows_deleted']} DB rows, "
+        f"{len(summary['dataset_files_removed'])} dataset file(s), "
+        f"{summary['checkpoints_removed']} LoRA checkpoint dir(s), "
+        f"{summary['exports_removed']} export bundle(s). Reset to Mind-Gen-0."
+    )
+
+    return {
+        "status": "purged",
+        "generation": "Mind-Gen-0",
+        "new_cycle_id": new_cycle_id,
+        "summary": summary,
     }
 
 

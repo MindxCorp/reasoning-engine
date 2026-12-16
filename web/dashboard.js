@@ -140,6 +140,9 @@ function initUI() {
 
   // Initialize Model Export Modal Controls
   initExportControls();
+
+  // Initialize Full Data & LoRA Wipe Modal Controls
+  initPurgeControls();
 }
 
 function initLLMControls() {
@@ -1551,4 +1554,153 @@ function copyExportCmd(id, btn) {
       btn.innerText = orig;
     }, 1200);
   });
+}
+
+// =============================================================================
+// Full Data & LoRA Wipe (Factory Purge) Modal
+// =============================================================================
+
+function initPurgeControls() {
+  const btnOpen = document.getElementById("btn-purge-all");
+  const modal = document.getElementById("purge-modal");
+  const btnClose = document.getElementById("btn-close-purge-modal");
+  const btnCancel = document.getElementById("btn-cancel-purge");
+  const btnConfirm = document.getElementById("btn-confirm-purge");
+  const ackBox = document.getElementById("purge-ack-checkbox");
+  const confirmInput = document.getElementById("purge-confirm-input");
+
+  if (!btnOpen || !modal) return;
+
+  const updateUnlockState = () => {
+    const ready = Boolean(ackBox && ackBox.checked && confirmInput && confirmInput.value.trim() === "PURGE");
+    if (btnConfirm) btnConfirm.disabled = !ready;
+  };
+
+  const resetModalState = () => {
+    if (ackBox) ackBox.checked = false;
+    if (confirmInput) confirmInput.value = "";
+    const resBox = document.getElementById("purge-result-box");
+    if (resBox) {
+      resBox.classList.add("hidden");
+      resBox.innerHTML = "";
+    }
+    if (btnConfirm) {
+      btnConfirm.disabled = true;
+      btnConfirm.innerText = "🧨 Permanently Wipe All Data & LoRAs";
+    }
+  };
+
+  btnOpen.addEventListener("click", () => {
+    resetModalState();
+    modal.classList.remove("hidden");
+    fetchPurgePreview();
+  });
+
+  const closeModal = () => modal.classList.add("hidden");
+  if (btnClose) btnClose.addEventListener("click", closeModal);
+  if (btnCancel) btnCancel.addEventListener("click", closeModal);
+  if (ackBox) ackBox.addEventListener("change", updateUnlockState);
+  if (confirmInput) confirmInput.addEventListener("input", updateUnlockState);
+
+  if (btnConfirm) {
+    btnConfirm.addEventListener("click", executeFullPurge);
+  }
+}
+
+function fetchPurgePreview() {
+  const box = document.getElementById("purge-preview-box");
+  if (!box) return;
+  box.innerHTML = `<span style="color: var(--text-muted);">⏳ Scanning database, datasets, and LoRA checkpoints...</span>`;
+
+  fetch(`${API_BASE}/system/purge-preview`, { cache: "no-store" })
+    .then(res => res.json())
+    .then(info => {
+      const dbTables = Object.entries(info.db_tables || {})
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(", ");
+      const dsList = (info.dataset_files || []).join(", ") || "none";
+      const cp = info.checkpoints || { entries: 0, files: 0, size_mb: 0 };
+      const exp = info.exports || { entries: 0, files: 0, size_mb: 0 };
+      const evoList = (info.evolution_artifacts || []).join(", ") || "none";
+
+      box.innerHTML = `
+        <div class="purge-preview-row">
+          <span><strong>Database Records</strong> (${escapeHtml(dbTables || "empty")})</span>
+          <strong style="color:#fca5a5;">${info.total_db_rows || 0} rows</strong>
+        </div>
+        <div class="purge-preview-row">
+          <span><strong>Distilled Datasets</strong> (<code>${escapeHtml(dsList)}</code>)</span>
+          <strong style="color:#fca5a5;">${info.dataset_size_mb || 0} MB</strong>
+        </div>
+        <div class="purge-preview-row">
+          <span><strong>Trained LoRA Checkpoints</strong> (<code>evolution/checkpoints/</code>)</span>
+          <strong style="color:#fca5a5;">${cp.entries || 0} dir(s) · ${cp.size_mb || 0} MB</strong>
+        </div>
+        <div class="purge-preview-row">
+          <span><strong>Exported Bundles</strong> (<code>evolution/exports/</code>)</span>
+          <strong style="color:#fbbf24;">${exp.entries || 0} bundle(s) · ${exp.size_mb || 0} MB</strong>
+        </div>
+        <div class="purge-preview-row">
+          <span><strong>Evolution State &amp; Artifacts</strong> (<code>${escapeHtml(evoList)}</code>)</span>
+          <strong style="color:#fca5a5;">${escapeHtml(info.current_generation || "Mind-Gen-0")} → Mind-Gen-0</strong>
+        </div>
+      `;
+    })
+    .catch(err => {
+      box.innerHTML = `<span style="color:#fca5a5;">Failed to load preview: ${escapeHtml(err.message)}</span>`;
+    });
+}
+
+function executeFullPurge() {
+  const btnConfirm = document.getElementById("btn-confirm-purge");
+  const resBox = document.getElementById("purge-result-box");
+  const includeExports = Boolean(document.getElementById("purge-include-exports")?.checked);
+
+  if (btnConfirm) {
+    btnConfirm.disabled = true;
+    btnConfirm.innerText = "⏳ Wiping data & LoRAs...";
+  }
+
+  fetch(`${API_BASE}/system/purge-all`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ confirm: "PURGE", include_exports: includeExports })
+  })
+    .then(res => res.json().then(body => ({ ok: res.ok, body })))
+    .then(({ ok, body }) => {
+      if (!ok) {
+        throw new Error(body.error || "Purge failed");
+      }
+      const s = body.summary || {};
+      // Clear local UI dialogue view & history immediately
+      const stream = document.getElementById("agent-dialogue-stream");
+      if (stream) stream.innerHTML = "";
+      previousTraceIds.clear();
+      const hist = document.getElementById("generation-history-list");
+      if (hist) hist.innerHTML = "";
+
+      if (resBox) {
+        resBox.className = "export-check-item ok";
+        resBox.classList.remove("hidden");
+        resBox.innerHTML = `✅ <strong>Factory Wipe Complete (Mind-Gen-0):</strong> Deleted ${s.db_rows_deleted || 0} DB rows, ${(s.dataset_files_removed || []).length} dataset file(s), ${s.checkpoints_removed || 0} LoRA checkpoint(s), and ${s.exports_removed || 0} export bundle(s). Ready for a clean run!`;
+      }
+      if (btnConfirm) btnConfirm.innerText = "✅ Wipe Complete";
+
+      // Refresh live dashboard state & preview
+      fetchStatus();
+      fetchTraces();
+      fetchPerformance();
+      fetchPurgePreview();
+    })
+    .catch(err => {
+      if (resBox) {
+        resBox.className = "export-check-item error";
+        resBox.classList.remove("hidden");
+        resBox.innerHTML = `❌ Purge Error: ${escapeHtml(err.message)}`;
+      }
+      if (btnConfirm) {
+        btnConfirm.disabled = false;
+        btnConfirm.innerText = "🧨 Permanently Wipe All Data & LoRAs";
+      }
+    });
 }

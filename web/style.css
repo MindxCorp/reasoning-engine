@@ -952,6 +952,59 @@ body {
   cursor: not-allowed;
 }
 
+.btn-danger-solid {
+  background-color: #b91c1c;
+  color: #fff;
+  border: 1px solid rgba(248, 113, 113, 0.5);
+}
+.btn-danger-solid:hover:not(:disabled) {
+  background-color: #dc2626;
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.35);
+}
+.btn-danger-solid:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.purge-warning-banner {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  border-radius: 8px;
+  padding: 12px 14px;
+  color: #fecaca;
+  margin-bottom: 14px;
+}
+
+.purge-preview-box {
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.purge-preview-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  padding-bottom: 4px;
+}
+.purge-preview-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.purge-preserved-box {
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
 .hidden {
   display: none !important;
 }

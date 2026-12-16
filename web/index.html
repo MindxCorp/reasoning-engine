@@ -45,8 +45,11 @@
         <button id="btn-reset" class="btn btn-outline" title="Reset state and start fresh cycle">
           <span>🔄</span> Reset Cycle
         </button>
-        <button id="btn-reset-metrics" class="btn btn-danger-outline" title="Reset performance metrics and establish a clean baseline">
+        <button id="btn-reset-metrics" class="btn btn-danger-outline" title="Reset performance metrics only (keeps distilled datasets & LoRAs)">
           <span>🧹</span> Reset Metrics
+        </button>
+        <button id="btn-purge-all" class="btn btn-danger-solid" title="WARNING: Permanently wipe all collected Q&amp;As, distilled datasets, memory, generation history, and trained LoRAs">
+          <span>🧨</span> Wipe All Data &amp; LoRAs
         </button>
         <button id="btn-tweak" class="btn btn-outline" title="Open tweakable parameter controls">
           <span>⚙️</span> Tweaks
@@ -741,6 +744,68 @@
         <div class="modal-footer" style="justify-content: space-between;">
           <button id="btn-refresh-export-info" class="btn btn-outline">🔄 Refresh Readiness</button>
           <button id="btn-run-export" class="btn btn-primary">📦 Start Export</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Full Data & LoRA Wipe Warning Modal -->
+    <div id="purge-modal" class="modal-backdrop hidden">
+      <div class="modal-dialog" style="max-width: 620px; max-height: 90vh; overflow-y: auto; border-color: rgba(239, 68, 68, 0.55);">
+        <div class="modal-header" style="border-bottom-color: rgba(239, 68, 68, 0.35);">
+          <h2 style="color: #fca5a5;">⚠️ Permanently Wipe All Collected Data &amp; LoRAs</h2>
+          <button id="btn-close-purge-modal" class="btn-close">&times;</button>
+        </div>
+        <div class="modal-body">
+          <div class="purge-warning-banner">
+            <strong>WARNING — THIS ACTION CANNOT BE UNDONE.</strong>
+            <p style="margin-top: 4px; font-size: 0.82rem;">
+              Unlike <em>Reset Metrics</em> (which only clears telemetry), this permanently deletes all collected Q&amp;A attempts,
+              distilled JSONL datasets, evolutionary exemplars, generation history (resetting back to <code>Mind-Gen-0</code>),
+              and all trained LoRA checkpoints under <code>evolution/checkpoints/</code>. The reasoning loop will be paused first.
+            </p>
+          </div>
+
+          <div class="form-group">
+            <label style="color: #fca5a5;">Items Scheduled for Permanent Deletion:</label>
+            <div id="purge-preview-box" class="purge-preview-box">
+              <span style="color: var(--text-muted);">⏳ Scanning database, datasets, and LoRA checkpoints...</span>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="checkbox-inline" style="font-size: 0.84rem; color: var(--text-main);">
+              <input type="checkbox" id="purge-include-exports" checked />
+              Also delete exported model bundles in <code>evolution/exports/</code>
+            </label>
+          </div>
+
+          <div class="purge-preserved-box">
+            <strong style="color: #34d399; font-size: 0.8rem;">✅ Safely Preserved (Will NOT Be Deleted):</strong>
+            <ul id="purge-preserved-list" style="margin: 6px 0 0 18px; font-size: 0.78rem; color: var(--text-muted);">
+              <li><code>.env</code> (API keys, database credentials &amp; LLM settings)</li>
+              <li><code>evolution/llama.cpp/</code> (pre-built GGUF conversion tools)</li>
+              <li>All 12 reasoning types, 8 curriculum subjects &amp; 4 active verifiers</li>
+              <li>All source code &amp; Premise Factory workbench</li>
+            </ul>
+          </div>
+
+          <div class="form-group" style="margin-top: 14px;">
+            <label class="checkbox-inline" style="font-size: 0.83rem; color: #fca5a5;">
+              <input type="checkbox" id="purge-ack-checkbox" />
+              I understand this permanently removes all collected traces, distilled datasets, and trained LoRA adapters.
+            </label>
+          </div>
+
+          <div class="form-group">
+            <label for="purge-confirm-input">Type <code>PURGE</code> to unlock deletion:</label>
+            <input type="text" id="purge-confirm-input" class="form-input" placeholder="Type PURGE here..." autocomplete="off" />
+          </div>
+
+          <div id="purge-result-box" class="hidden" style="margin-top: 10px;"></div>
+        </div>
+        <div class="modal-footer" style="justify-content: space-between;">
+          <button id="btn-cancel-purge" class="btn btn-outline">Cancel</button>
+          <button id="btn-confirm-purge" class="btn btn-danger-solid" disabled>🧨 Permanently Wipe All Data &amp; LoRAs</button>
         </div>
       </div>
     </div>
