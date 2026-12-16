@@ -282,7 +282,7 @@ Copy the template and edit your settings:
 ```bash
 cp .env.example .env
 ```
-- For **instant zero-config testing**, keep `USE_SQLITE=1` and `LLM_PROVIDER=simulated` (or `LLM_PROVIDER=ollama` with Ollama running locally).
+- **Ready out of the box (Fully Dynamic Live LLM Mode):** `.env.example` defaults to `USE_SQLITE=1`, `LLM_PROVIDER=ollama`, `LLM_MODEL=deepseek-r1:14b`, `TRAINING_LLM_PROVIDER=ollama`, `TRAINING_QUESTION_MODE=llm`, and `SOLVER_MODE=api`—so after `ollama pull deepseek-r1:14b`, new users immediately generate original cross-domain questions across all 12 reasoning modalities and 8 subjects with zero simulated sessions.
 - Never commit `.env` — it is ignored by `.gitignore`.
 
 ### 3. Build the Local Ollama Model (Optional, Recommended for 24GB GPU)

@@ -94,11 +94,20 @@ def run_student_cycle(cycle_id):
     if answer in {"", "unknown", "error"}:
         log_trace("student_agent", "error", f"❌ Invalid answer: '{answer}'", cycle_id)
 
-    # Optional: recompute complexity
+    # Preserve calibrated Teacher complexity score (only estimate if missing/unset)
     task["student_output"] = answer
     task["student_reasoning"] = reasoning_path
-    task["complexity_score"] = estimate_task_complexity(task)
-    log_trace("student_agent", "complexity", f"Complexity score: {task['complexity_score']}", cycle_id)
+    existing_cx = task.get("complexity_score")
+    if not isinstance(existing_cx, (int, float)) or existing_cx < 1 or existing_cx > 10:
+        task["complexity_score"] = estimate_task_complexity(task)
+    else:
+        task["complexity_score"] = int(round(existing_cx))
+    log_trace(
+        "student_agent",
+        "complexity",
+        f"Task complexity: {task['complexity_score']}/10 ({task.get('reasoning_type')}::{task.get('domain')})",
+        cycle_id,
+    )
 
     # Preliminary baseline verification
     test_results = test_solution(task, result)

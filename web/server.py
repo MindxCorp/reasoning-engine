@@ -82,10 +82,10 @@ class LoopController:
             "max_retries": 3,
             "min_complexity": 1,
             "max_complexity": 5,
-            "solver_mode": os.getenv("SOLVER_MODE", "simulated"),  # 'simulated' or 'api'
+            "solver_mode": os.getenv("SOLVER_MODE", "api"),  # 'api' (live LLM default) or 'simulated'
             "distillation_threshold": 3,
             "target_interactions": 0,
-            "active_domains": ["computer_science", "physics", "math", "ethics", "logic"],
+            "active_domains": ["computer_science", "physics", "math", "ethics", "logic", "biology", "legal", "general"],
         }
 
     def start(self, target_interactions: Optional[int] = None):
@@ -341,7 +341,7 @@ def update_llm_configuration(payload: Dict[str, Any] = Body(...)):
     persist = bool(payload.get("persist", True))
     updated = set_llm_config(payload, persist_to_env=persist)
     # Also sync controller solver_mode
-    controller.params["solver_mode"] = updated.get("provider", "simulated")
+    controller.params["solver_mode"] = updated.get("provider", "ollama")
     return {"status": "updated", "config": updated}
 
 

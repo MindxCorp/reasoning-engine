@@ -14,7 +14,7 @@ from utils.state_tracker import get_current_state, update_state
 from utils.trace_logger import log_trace
 from llm.reasoning_judge import judge_reasoning
 from utils.reflection_logger import record_reflection
-from memory.reasoning_evolution import record_reasoning_evolution
+from memory.reasoning_evolution import record_reasoning_evolution, record_task_performance
 
 RETRY_LIMIT = 3
 
@@ -79,6 +79,7 @@ def run_tester_cycle(cycle_id):
             final_outcome="pass"
         )
         log_trace("tester_agent", "result", "✅ Confirmed pass", cycle_id)
+        record_task_performance(task, passed=True, cycle_id=cycle_id)
         update_state(cycle_id, task_id, "reflective_agent", mode="success")
     else:
         update_student_attempt_outcome(task_id, retry_count + 1, False)
@@ -108,6 +109,7 @@ def run_tester_cycle(cycle_id):
                 final_outcome="retry_limit"
             )
             log_trace("tester_agent", "status", "🛑 Retry limit reached — final fail.", cycle_id)
+            record_task_performance(task, passed=False, cycle_id=cycle_id)
             update_state(cycle_id, task_id, "reflective_agent", mode="failure")
         else:
             increment_retry_count(task_id)

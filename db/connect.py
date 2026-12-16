@@ -327,10 +327,19 @@ def init_sqlite_schema(conn):
     cur = conn.cursor()
     cur.executescript(schema)
 
-    # Seed default domains if empty
+    # Seed all 8 curriculum domains if empty (for general cross-subject mastery)
     cur.execute("SELECT COUNT(*) FROM curriculum_domains")
     if cur.fetchone()[0] == 0:
-        domains = [("math", 1, 10), ("logic", 1, 9), ("physics", 1, 8), ("ethics", 1, 7), ("biology", 1, 6), ("general", 1, 5)]
+        domains = [
+            ("math", 1, 10),
+            ("logic", 1, 9),
+            ("physics", 1, 8),
+            ("computer_science", 1, 8),
+            ("ethics", 1, 7),
+            ("biology", 1, 7),
+            ("legal", 1, 6),
+            ("general", 1, 6),
+        ]
         cur.executemany("INSERT INTO curriculum_domains (domain, active, priority) VALUES (?, ?, ?)", domains)
 
     # Seed core reasoning types if empty

@@ -22,6 +22,7 @@ the engine automatically falls back to local Ollama (`deepseek-r1:14b`).
 import os
 import re
 import json
+import random
 import httpx
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
@@ -65,7 +66,7 @@ _CONFIG: Dict[str, Any] = {
     "training_provider": os.getenv("TRAINING_LLM_PROVIDER", "ollama").lower(),
     "training_model": os.getenv("TRAINING_LLM_MODEL", DEFAULT_OLLAMA_MODEL),
     "training_profile": os.getenv("TRAINING_LLM_PROFILE", "reasoning").lower(),
-    "training_question_mode": os.getenv("TRAINING_QUESTION_MODE", "hybrid").lower(),
+    "training_question_mode": os.getenv("TRAINING_QUESTION_MODE", "llm").lower(),
 
     # Optional Coding / Tool LLM override for Assistant Agent (empty => inherits Training AI)
     "coding_provider": os.getenv("CODING_LLM_PROVIDER", "").lower(),
@@ -79,9 +80,9 @@ _CONFIG: Dict[str, Any] = {
     "custom_model": os.getenv("CUSTOM_MODEL", "deepseek-reasoner"),
     "custom_api_key": os.getenv("CUSTOM_API_KEY", ""),
 
-    # Sampling & Timeout
+    # Sampling & Timeout (90s default gives local 14B reasoning models room for <think> chains)
     "temperature": float(os.getenv("LLM_TEMPERATURE", "0.2")),
-    "timeout": float(os.getenv("LLM_TIMEOUT", "45.0")),
+    "timeout": float(os.getenv("LLM_TIMEOUT", "90.0")),
 }
 
 
@@ -623,19 +624,102 @@ def query_llm(role: str, task: dict) -> dict:
     if raw_reply is not None:
         return parse_llm_output(raw_reply)
 
-    print(f"[MindInterface:{role}] ⚠️ All LLM backends unavailable. Falling back to simulated solver.")
-    return _simulate_reasoning(role, task)
+    # Do NOT silently fabricate simulated traces into the LoRA dataset when a live LLM was configured
+    raise RuntimeError(
+        f"Live LLM backend ({provider}:{model}) is unreachable or timed out. "
+        f"Verify Ollama is running (`ollama serve` & `ollama pull {DEFAULT_OLLAMA_MODEL}`) or check API credentials."
+    )
 
 
 # --- Training AI Question Synthesis (Teacher Agent) ---
+_DOMAIN_TOPIC_SEEDS = {
+    "physics": [
+        "orbital mechanics", "cryogenic superconductivity", "acoustic resonance", "fluid turbulence",
+        "optical refraction", "electrostatic discharge", "gyroscopic precession", "thermal expansion in bridges",
+        "radioactive decay shielding", "laser interferometry", "magnetic levitation", "capillary action",
+        "ballistic drag", "semiconductor junction drift", "tidal gravitational coupling",
+    ],
+    "math": [
+        "modular arithmetic cryptography", "graph coloring bounds", "Markov chain convergence",
+        "combinatorial game theory", "eigenvalue stability", "Bayesian posterior updating",
+        "convex optimization duality", "prime gap distribution", "generating functions",
+        "Diophantine equations", "metric space completeness", "error-correcting Hamming codes",
+    ],
+    "logic": [
+        "deontic obligation conflicts", "modal epistemic certainty", "paraconsistent database queries",
+        "non-monotonic default reasoning", "quantifier scope ambiguity", "temporal logic circuit liveness",
+        "intuitionistic constructive proof", "counterexample model construction", "biconditional equivalence",
+        "causal necessity vs sufficiency", "dilemma elimination", "categorical syllogism distribution",
+    ],
+    "biology": [
+        "microbiome antibiotic resistance", "coral reef thermal bleaching", "circadian gene transcription",
+        "enzyme allosteric inhibition", "mycorrhizal fungal networks", "deep-sea hydrothermal chemosynthesis",
+        "migratory magnetoreception", "immune checkpoint exhaustion", "epigenetic drought memory in crops",
+        "prion misfolding cascades", "pollinator co-evolution", "vascular xylem embolism",
+    ],
+    "ethics": [
+        "autonomous triage allocation", "algorithmic credit redlining", "whistleblower confidentiality",
+        "dual-use genomic research", "intergenerational climate discounting", "informed consent in emergencies",
+        "journalistic source protection", "autonomous vehicle collision trade-offs", "organ transplant priority",
+        "data anonymization re-identification", "end-of-life palliative autonomy", "environmental commons depletion",
+    ],
+    "computer_science": [
+        "distributed Raft consensus split-brain", "B-tree write amplification", "cache line false sharing",
+        "deadlock lock-ordering inversion", "garbage collection stop-the-world pauses", "TLS certificate pinning failure",
+        "DNS cache poisoning", "floating-point catastrophic cancellation", "bloom filter false positives",
+        "tail latency amplification in microservices", "TCP congestion collapse", "memory-mapped I/O page thrashing",
+    ],
+    "legal": [
+        "force majeure supply chain breach", "chain-of-custody forensic admissibility", "vicarious employer liability",
+        "intellectual property fair use", "estoppel in verbal amendments", "jurisdictional conflict in maritime salvage",
+        "strict product liability defects", "good-faith purchaser title transfer", "fiduciary duty disclosure",
+    ],
+    "general": [
+        "urban subway bottleneck cascades", "cold-chain vaccine spoilage", "commercial kitchen emulsion failure",
+        "coastal ferry navigation fog delays", "greenhouse humidity mold outbreaks", "municipal water pressure drops",
+        "warehouse forklift battery degradation", "concert hall reverberation dead zones", "alpine ski lift wind shutdowns",
+        "airline crew scheduling knock-on delays", "beekeeping hive swarming triggers", "archival paper acidification",
+        "sourdough fermentation collapse", "solar microgrid inverter trips", "cargo container condensation damage",
+    ],
+}
+
+
+def _extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
+    """Robustly extracts a JSON object from an LLM reply (handling <think> blocks, fences, trailing commas)."""
+    if not raw_text:
+        return None
+    cleaned = _strip_think_tags(raw_text)
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+
+    match = re.search(r"\{[\s\S]*\}", cleaned)
+    if not match:
+        return None
+
+    candidate = match.group(0)
+    for attempt in (
+        candidate,
+        re.sub(r",\s*([}\]])", r"\1", candidate),  # strip trailing commas
+    ):
+        try:
+            parsed = json.loads(attempt)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            continue
+    return None
+
+
 def generate_training_question(
     reasoning_type: str,
     domain: str,
     complexity: int = 3,
+    recent_prompts: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Uses the selected Training AI LLM (`role="teacher"`) to dynamically synthesize a novel,
-    domain-grounded reasoning task calibrated to `complexity` (1..10).
+    domain-grounded reasoning task calibrated to `complexity` (1..10), injecting a fresh
+    subtopic angle and recent-prompt exclusion list so questions stay genuinely original.
     Returns None if provider is simulated or synthesis/validation fails (allowing clean bank fallback).
     """
     route = resolve_role_llm("teacher")
@@ -649,33 +733,50 @@ def generate_training_question(
     if provider == "simulated":
         return None
 
+    cx = max(1, min(10, int(complexity or 1)))
     complexity_guidance = (
-        "Introductory single-step scenario with clear premises."
-        if complexity <= 2
+        "Introductory single-step scenario with clear, concrete, real-world details (avoid textbook clichés like wilting flowers or wet grass)."
+        if cx <= 2
         else (
-            "Intermediate scenario requiring explicit rule application and ruling out one plausible alternative."
-            if complexity <= 4
-            else "Advanced multi-hop scenario with secondary constraints and at least one distractor premise that must be filtered out."
+            "Intermediate scenario requiring explicit rule application, domain mechanism reasoning, and ruling out one plausible competing hypothesis."
+            if cx <= 4
+            else "Advanced multi-hop scenario with interacting constraints and at least one realistic distractor observation that must be filtered out."
         )
     )
 
-    user_prompt = f"""Design one original, rigorous reasoning task for the Cognitive Reasoning Engine.
+    dom_key = (domain or "general").lower()
+    topic_pool = _DOMAIN_TOPIC_SEEDS.get(dom_key, _DOMAIN_TOPIC_SEEDS["general"])
+    topic_angle = random.choice(topic_pool)
+    seed_tag = random.randint(1000, 9999)
+
+    avoid_block = ""
+    if recent_prompts:
+        trimmed = [p.strip().replace("\n", " ")[:140] for p in recent_prompts[:8] if p and p.strip()]
+        if trimmed:
+            bullets = "\n".join(f"  - {t}" for t in trimmed)
+            avoid_block = (
+                "\nCRITICAL ORIGINALITY REQUIREMENT — Do NOT repeat, reuse, or closely paraphrase any of these recent scenarios:\n"
+                f"{bullets}\n"
+            )
+
+    user_prompt = f"""Design ONE completely original, realistic reasoning problem (variation seed #{seed_tag}).
 
 Target Reasoning Modality: {reasoning_type}
 Target Domain: {domain}
-Target Complexity (1-10): {complexity} — {complexity_guidance}
-
-Return STRICTLY a single JSON object (no markdown fences, no commentary) with this exact schema:
+Required Subtopic / Context Angle: {topic_angle}
+Target Complexity (1-10): {cx} — {complexity_guidance}
+{avoid_block}
+Keep your internal deliberation brief and return STRICTLY a single valid JSON object (no markdown fences, no commentary) with this exact schema:
 {{
   "reasoning_subtype": "<short snake_case subtype>",
   "input": {{
-    "observation": "<concise problem setup, premises, or scenario>",
-    "question": "<clear, specific question with one defensible correct answer>"
+    "observation": "<specific, concrete 2-4 sentence scenario grounded in '{topic_angle}'>",
+    "question": "<clear, specific question requiring {reasoning_type} with one defensible answer>"
   }},
   "expected_output": "<concise, unambiguous ground-truth answer>",
   "examples": [
     {{
-      "observation": "<brief 1-sentence toy example>",
+      "observation": "<brief 1-sentence distinct mini-example>",
       "question": "<brief question>",
       "output": "<brief answer>"
     }}
@@ -684,36 +785,30 @@ Return STRICTLY a single JSON object (no markdown fences, no commentary) with th
 """
 
     system_prompt = _get_system_prompt_for_role("teacher", profile)
-    # Slightly higher temperature for question diversity while preserving JSON structure
-    gen_temp = min(0.7, max(0.3, float(_CONFIG.get("temperature", 0.2)) + 0.2))
-    timeout = float(_CONFIG.get("timeout", 45.0))
+    # Use creative temperature for originality while keeping JSON valid
+    base_temp = float(_CONFIG.get("temperature", 0.2))
+    gen_temp = min(0.85, max(0.55, base_temp + 0.35))
+    # Reasoning models like deepseek-r1:14b emit <think> tokens, so allow enough timeout
+    timeout = max(90.0, float(_CONFIG.get("timeout", 45.0)))
 
-    raw_reply = _dispatch_raw_chat(provider, model, system_prompt, user_prompt, gen_temp, timeout, "teacher")
-    if raw_reply is None and provider != "ollama":
-        print(f"[MindInterface:teacher] 🔁 Falling back to local Ollama ({DEFAULT_OLLAMA_MODEL}) for question synthesis...")
-        provider = "ollama"
-        model = DEFAULT_OLLAMA_MODEL
-        raw_reply = _dispatch_raw_chat(provider, model, system_prompt, user_prompt, gen_temp, timeout, "teacher")
+    parsed = None
+    used_provider, used_model = provider, model
+    for attempt_idx in range(2):
+        raw_reply = _dispatch_raw_chat(used_provider, used_model, system_prompt, user_prompt, gen_temp, timeout, "teacher")
+        if raw_reply is None and used_provider != "ollama":
+            print(f"[MindInterface:teacher] 🔁 Falling back to local Ollama ({DEFAULT_OLLAMA_MODEL}) for question synthesis...")
+            used_provider = "ollama"
+            used_model = DEFAULT_OLLAMA_MODEL
+            raw_reply = _dispatch_raw_chat(used_provider, used_model, system_prompt, user_prompt, gen_temp, timeout, "teacher")
 
-    if not raw_reply:
-        return None
+        parsed = _extract_json_object(raw_reply or "")
+        if parsed and isinstance(parsed.get("input"), dict) and parsed.get("expected_output") and parsed["input"].get("question"):
+            break
+        if attempt_idx == 0:
+            print(f"[MindInterface:teacher] ⚠️ AI question JSON parse failed on attempt 1; retrying with tighter temperature...")
+            gen_temp = 0.35
 
-    cleaned = _strip_think_tags(raw_reply)
-    # Strip optional ```json ... ``` fences
-    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"\s*```$", "", cleaned)
-
-    # Extract first JSON object
-    match = re.search(r"\{[\s\S]*\}", cleaned)
-    if not match:
-        return None
-
-    try:
-        parsed = json.loads(match.group(0))
-    except Exception:
-        return None
-
-    if not isinstance(parsed, dict):
+    if not parsed:
         return None
     inp = parsed.get("input")
     exp = parsed.get("expected_output")
@@ -721,6 +816,8 @@ Return STRICTLY a single JSON object (no markdown fences, no commentary) with th
         return None
 
     inp.setdefault("domain", domain)
+    inp["topic_angle"] = topic_angle
+    inp["complexity_tier"] = cx
     examples = parsed.get("examples")
     if not isinstance(examples, list):
         examples = []
@@ -732,6 +829,6 @@ Return STRICTLY a single JSON object (no markdown fences, no commentary) with th
         "input": inp,
         "expected_output": str(exp).strip(),
         "examples": examples,
-        "complexity_score": float(complexity),
-        "generated_by": f"{provider}:{model}",
+        "complexity_score": float(cx),
+        "generated_by": f"{used_provider}:{used_model}",
     }

@@ -51,8 +51,8 @@
         <button id="btn-tweak" class="btn btn-outline" title="Open tweakable parameter controls">
           <span>⚙️</span> Tweaks
         </button>
-        <button id="btn-llm" class="btn btn-outline" title="Switch & configure reasoning LLM (Ollama, OpenAI, Simulated)">
-          <span>🧠</span> <span id="header-llm-label">LLM: Simulated</span>
+        <button id="btn-llm" class="btn btn-outline" title="Switch & configure reasoning LLM (Ollama, OpenAI, Anthropic, Custom)">
+          <span>🧠</span> <span id="header-llm-label">🦙 deepseek-r1:14b</span>
         </button>
         <button id="btn-export-model" class="btn btn-outline" title="Export evolved model to Ollama / Hugging Face / GGUF bundle">
           <span>📦</span> Export Model
@@ -251,8 +251,8 @@
           <div class="form-group">
             <label for="param-solver-mode">Student Solver Engine:</label>
             <select id="param-solver-mode" class="form-select">
-              <option value="simulated">Simulated / SymPy SAT Solver (Offline & Fast)</option>
-              <option value="api">OpenAI / LLM API (Uses OPENAI_API_KEY)</option>
+              <option value="api" selected>Live LLM Engine (Ollama / Cloud API — Default)</option>
+              <option value="simulated">Simulated / SymPy SAT Solver (Offline Debug Only)</option>
             </select>
           </div>
 
@@ -425,9 +425,9 @@
             <div>
               <label for="training-question-mode">Question Synthesis Mode:</label>
               <select id="training-question-mode" class="form-select">
-                <option value="hybrid">🔀 Hybrid (AI Questions + Curriculum Banks)</option>
-                <option value="llm">🤖 AI-Generated Questions (Training LLM)</option>
-                <option value="bank">📚 Curriculum Banks Only (Fast Offline)</option>
+                <option value="llm" selected>🤖 Dynamic AI Questions — Original LLM Synthesis (Default)</option>
+                <option value="hybrid">🔀 Hybrid (85% AI Questions + Bank Fallback)</option>
+                <option value="bank">📚 Curriculum Banks Only (Offline Fallback)</option>
               </select>
             </div>
           </div>
