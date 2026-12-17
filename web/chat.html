@@ -389,9 +389,13 @@
       </div>
 
       <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-        <div class="vram-pill" title="Optimized for local 24GB GPU (mind-reasoner 14B in ~9.0GB VRAM)">
+        <div id="chat-evo-pill" class="vram-pill" style="background: rgba(168, 85, 247, 0.12); border-color: rgba(168, 85, 247, 0.35); color: #d8b4fe;" title="Live generation & verified in-context exemplars harvested by the learning loops">
+          <span>🧬</span>
+          <span id="chat-evo-pill-text">Mind-Gen-0 · 0 Exemplars</span>
+        </div>
+        <div id="chat-model-pill" class="vram-pill" title="Active Ollama model used by Cognitive Chat">
           <span class="pulse-dot"></span>
-          <span>GPU: 24GB Ready</span>
+          <span id="chat-model-pill-text">Ollama: Checking...</span>
         </div>
         <a href="/premise-factory" class="btn btn-action" style="text-decoration: none; font-size: 0.85rem; padding: 6px 14px;" title="Open Premise Factory (Extract Premises & Copi Symbolic Logic)">
           🏭 Go to Premise Factory
@@ -448,6 +452,26 @@
             <option value="ethics">Ethics & Moral Philosophy</option>
             <option value="legal">Legal & Jurisprudence</option>
           </select>
+        </div>
+
+        <div style="background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <div class="sidebar-section-title" style="margin-bottom: 0;">Ollama Model &amp; Memory</div>
+            <button id="btn-refresh-chat-context" class="btn-xs" onclick="loadChatContext()" title="Refresh Ollama models & live evolved memory count" style="padding: 2px 7px; font-size: 0.72rem;">🔄</button>
+          </div>
+          <select id="select-chat-model" class="form-select" style="width: 100%; font-size: 0.82rem;">
+            <option value="mind-reasoner:latest">mind-reasoner:latest</option>
+          </select>
+          <small id="chat-model-status-hint" style="display: block; margin-top: 5px; font-size: 0.72rem; color: var(--text-dim); line-height: 1.35;">
+            Checking local Ollama models...
+          </small>
+          <label style="display: flex; align-items: center; gap: 7px; margin-top: 9px; font-size: 0.78rem; color: #e2e8f0; cursor: pointer;">
+            <input type="checkbox" id="toggle-evolved-memory" checked />
+            <span>🧬 Inject Live Evolved Memory</span>
+          </label>
+          <small id="chat-memory-hint" style="display: block; margin-top: 3px; font-size: 0.71rem; color: var(--text-dim); line-height: 1.3;">
+            Pulls top verified proofs from your learning loops automatically (works before LoRA training).
+          </small>
         </div>
 
         <div style="flex: 1;">
@@ -564,11 +588,15 @@
 
     function buildChatSnapshot() {
       lastSavedAt = Date.now();
+      const modelEl = document.getElementById("select-chat-model");
+      const memEl = document.getElementById("toggle-evolved-memory");
       return {
         history: chatHistory,
         draftInput: document.getElementById("user-input").value || "",
         modality: document.getElementById("select-modality").value || "auto",
         domain: document.getElementById("select-domain").value || "general",
+        selectedModel: modelEl ? modelEl.value : "mind-reasoner:latest",
+        useEvolvedMemory: memEl ? Boolean(memEl.checked) : true,
         savedAt: lastSavedAt
       };
     }
@@ -648,6 +676,17 @@
       }
       if (saved.modality) document.getElementById("select-modality").value = saved.modality;
       if (saved.domain) document.getElementById("select-domain").value = saved.domain;
+      if (typeof saved.useEvolvedMemory === "boolean") {
+        const memEl = document.getElementById("toggle-evolved-memory");
+        if (memEl) memEl.checked = saved.useEvolvedMemory;
+      }
+      if (saved.selectedModel) {
+        preferredSavedModel = saved.selectedModel;
+        const modelEl = document.getElementById("select-chat-model");
+        if (modelEl && Array.from(modelEl.options).some(o => o.value === saved.selectedModel)) {
+          modelEl.value = saved.selectedModel;
+        }
+      }
 
       const chatMessages = document.getElementById("chat-messages");
       if (Array.isArray(saved.history) && saved.history.length > 0) {
@@ -809,16 +848,115 @@
       }
     });
 
+    let preferredSavedModel = null;
+    let chatContextCache = null;
+
+    async function loadChatContext() {
+      const selectEl = document.getElementById("select-chat-model");
+      const hintEl = document.getElementById("chat-model-status-hint");
+      const memHintEl = document.getElementById("chat-memory-hint");
+      const evoPillText = document.getElementById("chat-evo-pill-text");
+      const modelPillText = document.getElementById("chat-model-pill-text");
+
+      try {
+        const resp = await fetch("/api/chat/context", { cache: "no-store" });
+        const ctx = await resp.json();
+        chatContextCache = ctx;
+
+        if (evoPillText) {
+          evoPillText.textContent = `${ctx.active_generation || "Mind-Gen-0"} · ${ctx.evolved_exemplars_count || 0} Exemplars`;
+        }
+        if (memHintEl) {
+          const exCnt = ctx.evolved_exemplars_count || 0;
+          const catCnt = ctx.evolved_categories_count || 0;
+          memHintEl.textContent = exCnt > 0
+            ? `Active: ${exCnt} verified gold exemplar(s) across ${catCnt} modality/domain categories.`
+            : "0 exemplars yet — run the learning loop on Mission Control to populate live memory.";
+        }
+
+        const models = Array.isArray(ctx.ollama_models) ? ctx.ollama_models : [];
+        const evolvedSet = new Set(ctx.evolved_models || []);
+        const currentVal = preferredSavedModel || (selectEl ? selectEl.value : null);
+
+        if (selectEl) {
+          const optList = [];
+          if (models.length > 0) {
+            // Put evolved mind-reasoner models first
+            const sorted = [
+              ...models.filter(m => evolvedSet.has(m)),
+              ...models.filter(m => !evolvedSet.has(m))
+            ];
+            for (const m of sorted) {
+              const tag = evolvedSet.has(m) ? "⭐ Evolved" : "Base";
+              optList.push(`<option value="${escapeHtml(m)}">${escapeHtml(m)} (${tag})</option>`);
+            }
+          } else {
+            const fallback = ctx.recommended_model || "deepseek-r1:14b";
+            optList.push(`<option value="${escapeHtml(fallback)}">${escapeHtml(fallback)}</option>`);
+          }
+          selectEl.innerHTML = optList.join("");
+
+          if (currentVal && models.includes(currentVal)) {
+            selectEl.value = currentVal;
+          } else if (ctx.recommended_model) {
+            selectEl.value = ctx.recommended_model;
+          }
+        }
+
+        updateActiveModelIndicators();
+      } catch (err) {
+        if (hintEl) hintEl.textContent = `Could not query Ollama context: ${err.message}`;
+        if (modelPillText) modelPillText.textContent = "Ollama: Offline";
+      }
+    }
+
+    function updateActiveModelIndicators() {
+      const selectEl = document.getElementById("select-chat-model");
+      const hintEl = document.getElementById("chat-model-status-hint");
+      const modelPillText = document.getElementById("chat-model-pill-text");
+      if (!selectEl) return;
+
+      const chosen = selectEl.value || "deepseek-r1:14b";
+      const isEvolved = chosen.toLowerCase().includes("mind-reasoner");
+      const connected = chatContextCache ? chatContextCache.ollama_connected : false;
+
+      if (modelPillText) {
+        modelPillText.textContent = connected
+          ? `🦙 ${chosen} ${isEvolved ? "(Evolved)" : "(Base)"}`
+          : `🦙 ${chosen} (Offline)`;
+      }
+      if (hintEl) {
+        if (!connected) {
+          hintEl.innerHTML = `<span style="color: var(--accent-amber);">⚠️ Ollama unreachable. Start Ollama to run local inference.</span>`;
+        } else if (isEvolved) {
+          hintEl.innerHTML = `<span style="color: #34d399;">✅ Using your registered evolved Ollama model.</span>`;
+        } else if (chatContextCache && !chatContextCache.has_evolved_model) {
+          hintEl.innerHTML = `Using base model + live evolved memory. Export &amp; register <code>mind-reasoner:latest</code> in Ollama after LoRA training for weight-level gains.`;
+        } else {
+          hintEl.innerHTML = `Base model selected. Switch to your <code>mind-reasoner</code> tag above to use evolved weights.`;
+        }
+      }
+    }
+
     document.getElementById("user-input").addEventListener("input", () => saveChatState(false));
     document.getElementById("select-modality").addEventListener("change", () => saveChatState(true));
     document.getElementById("select-domain").addEventListener("change", () => saveChatState(true));
+    document.getElementById("select-chat-model").addEventListener("change", () => {
+      preferredSavedModel = document.getElementById("select-chat-model").value;
+      updateActiveModelIndicators();
+      saveChatState(true);
+    });
+    document.getElementById("toggle-evolved-memory").addEventListener("change", () => saveChatState(true));
     window.addEventListener("beforeunload", () => saveChatState(true));
     window.addEventListener("pagehide", () => saveChatState(true));
     window.addEventListener("pageshow", (e) => {
-      if (e.persisted) hydrateChatAndHandoff();
+      if (e.persisted) {
+        hydrateChatAndHandoff();
+        loadChatContext();
+      }
     });
 
-    hydrateChatAndHandoff();
+    hydrateChatAndHandoff().then(() => loadChatContext());
 
     async function sendInquiry() {
       const inputEl = document.getElementById("user-input");
@@ -861,6 +999,8 @@
       saveChatState(true);
 
       try {
+        const selectedModel = document.getElementById("select-chat-model")?.value || "mind-reasoner:latest";
+        const useEvolvedMemory = Boolean(document.getElementById("toggle-evolved-memory")?.checked ?? true);
         const resp = await fetch("/api/chat/solve", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -868,7 +1008,8 @@
             question: question,
             reasoning_type: modality,
             domain: domain,
-            model: "mind-reasoner:latest"
+            model: selectedModel,
+            use_evolved_memory: useEvolvedMemory
           })
         });
 
@@ -907,10 +1048,27 @@
         `;
       }
 
+      const exUsed = Number(data.evolved_exemplars_used || 0);
+      const genLabel = data.active_generation || "Mind-Gen-0";
+      const exList = Array.isArray(data.evolved_exemplars_preview) ? data.evolved_exemplars_preview : [];
+      const exTooltip = exList.length
+        ? exList.map(e => `${e.reasoning_type}::${e.domain} (cx=${e.complexity_score})`).join(" | ")
+        : "No matching verified exemplars yet for this modality";
+      const memBadgeHtml = exUsed > 0
+        ? `<span class="timing-badge" style="color: #d8b4fe; border: 1px solid rgba(168,85,247,0.35); background: rgba(168,85,247,0.12); padding: 2px 8px; border-radius: 999px;" title="${escapeHtml(exTooltip)}">🧬 +${exUsed} Evolved Exemplar${exUsed > 1 ? "s" : ""} (${escapeHtml(genLabel)})</span>`
+        : `<span class="timing-badge" style="color: var(--text-dim);" title="${escapeHtml(exTooltip)}">🧬 0 Exemplars (${escapeHtml(genLabel)})</span>`;
+
+      const fallbackNote = data.fell_back_to_base
+        ? ` <span style="color: var(--accent-amber);">(fallback from ${escapeHtml(data.requested_model || "mind-reasoner:latest")})</span>`
+        : "";
+
       container.innerHTML = `
-        <div class="assistant-card-header">
+        <div class="assistant-card-header" style="flex-wrap: wrap; gap: 8px;">
           <span class="modality-badge">⚡ ${escapeHtml(data.modality_label || data.reasoning_type)}</span>
-          <span class="timing-badge">⏱️ ${data.duration_seconds}s | Model: ${escapeHtml(data.model)}</span>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            ${memBadgeHtml}
+            <span class="timing-badge">⏱️ ${data.duration_seconds}s | 🦙 ${escapeHtml(data.model)}${fallbackNote}</span>
+          </div>
         </div>
 
         <div class="modality-rationale-box">

@@ -696,12 +696,69 @@ def serve_chat_page():
 def get_chat_modalities():
     return {"modalities": MODALITIES}
 
+
+@app.get("/api/chat/context")
+def get_chat_context():
+    """
+    Returns live Chat context: available Ollama models, whether an evolved
+    `mind-reasoner` model is registered, current generation, and live
+    in-context evolutionary memory counts.
+    """
+    manifest = load_manifest()
+    active_gen = manifest.get("current_generation", "Mind-Gen-0")
+    gen_num = int(manifest.get("generation_number", 0) or 0)
+
+    exemplar_count = 0
+    categories_count = 0
+    if MEMORY_FILE.exists():
+        try:
+            with open(MEMORY_FILE, "r", encoding="utf-8") as f:
+                mem = json.load(f)
+                if isinstance(mem, dict):
+                    categories_count = len(mem)
+                    exemplar_count = sum(len(v) for v in mem.values() if isinstance(v, list))
+        except Exception:
+            pass
+
+    cfg = get_llm_config()
+    ollama_info = fetch_ollama_models(cfg.get("ollama_base_url"))
+    models = ollama_info.get("models", []) if ollama_info.get("connected") else []
+
+    evolved_tags = [m for m in models if "mind-reasoner" in m.lower()]
+    has_evolved_model = len(evolved_tags) > 0
+    configured_model = cfg.get("model") or "deepseek-r1:14b"
+
+    if has_evolved_model:
+        recommended_model = "mind-reasoner:latest" if "mind-reasoner:latest" in models else evolved_tags[0]
+    elif configured_model in models:
+        recommended_model = configured_model
+    elif models:
+        recommended_model = models[0]
+    else:
+        recommended_model = configured_model
+
+    return {
+        "active_generation": active_gen,
+        "generation_number": gen_num,
+        "evolved_exemplars_count": exemplar_count,
+        "evolved_categories_count": categories_count,
+        "ollama_connected": bool(ollama_info.get("connected")),
+        "ollama_url": ollama_info.get("url") or cfg.get("ollama_base_url"),
+        "ollama_models": models,
+        "evolved_models": evolved_tags,
+        "has_evolved_model": has_evolved_model,
+        "recommended_model": recommended_model,
+        "fallback_base_model": configured_model,
+    }
+
+
 @app.post("/api/chat/solve")
 def solve_chat_problem(payload: Dict[str, Any] = Body(...)):
     question = payload.get("question", "").strip()
     reasoning_type = payload.get("reasoning_type", "auto")
     domain = payload.get("domain", "general")
     model = payload.get("model", "mind-reasoner:latest")
+    use_evolved_memory = bool(payload.get("use_evolved_memory", True))
 
     if not question:
         return JSONResponse(status_code=400, content={"error": "Question cannot be empty."})
@@ -710,7 +767,8 @@ def solve_chat_problem(payload: Dict[str, Any] = Body(...)):
         question=question,
         reasoning_type=reasoning_type,
         domain=domain,
-        model=model
+        model=model,
+        use_evolved_memory=use_evolved_memory,
     )
     return result
 

@@ -13,10 +13,13 @@ import time
 import json
 import urllib.request
 import urllib.error
-from typing import Dict, Any, Tuple, Optional
+from typing import Dict, Any, List, Tuple, Optional
 from pathlib import Path
 
 from llm.llm_utils import get_formal_cot_instruction
+from memory.evolutionary_memory import get_evolved_exemplars
+from evolution.model_evolver import load_manifest
+from llm.mind_interface import get_llm_config, DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL
 
 # Supported 11 Logical Reasoning Modalities
 MODALITIES = {
@@ -151,21 +154,101 @@ def classify_reasoning_modality(question: str, domain: Optional[str] = None) -> 
     )
 
 
+def _build_evolved_memory_block(
+    reasoning_type: str,
+    domain: str,
+    max_count: int = 2,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """
+    Retrieves up to `max_count` verified high-complexity exemplars from
+    `memory/evolutionary_exemplars.json` for the detected modality/domain.
+    """
+    try:
+        exemplars = get_evolved_exemplars(reasoning_type, domain=domain, max_count=max_count)
+        if not exemplars and "_" in reasoning_type:
+            exemplars = get_evolved_exemplars(reasoning_type.replace("_", "-"), domain=domain, max_count=max_count)
+    except Exception:
+        exemplars = []
+
+    if not exemplars:
+        return "", []
+
+    blocks = []
+    previews = []
+    for idx, ex in enumerate(exemplars[:max_count], start=1):
+        raw_inp = ex.get("input")
+        if isinstance(raw_inp, dict):
+            inp_summary = (
+                raw_inp.get("observation")
+                or raw_inp.get("question")
+                or (" | ".join(raw_inp.get("premises", [])) if isinstance(raw_inp.get("premises"), list) else "")
+                or json.dumps(raw_inp)[:260]
+            )
+        else:
+            inp_summary = str(raw_inp or "")[:260]
+
+        rpath = ex.get("reasoning_path") or ""
+        if isinstance(rpath, list):
+            rpath = "\n".join(str(s) for s in rpath)
+        rpath_trimmed = str(rpath).strip()[:450]
+        ans = str(ex.get("student_answer") or ex.get("expected_output") or "").strip()[:180]
+        cx = ex.get("complexity_score", 1.0)
+
+        blocks.append(
+            f"Exemplar {idx} ({ex.get('reasoning_type')}::{ex.get('domain')}, cx={cx}):\n"
+            f"  Problem: {inp_summary}\n"
+            f"  Verified Derivation: {rpath_trimmed}\n"
+            f"  Verified Answer: {ans}"
+        )
+        previews.append({
+            "reasoning_type": ex.get("reasoning_type"),
+            "domain": ex.get("domain"),
+            "complexity_score": cx,
+            "task_id": ex.get("task_id"),
+        })
+
+    section = (
+        "\n[EVOLVED IN-CONTEXT MEMORY — VERIFIED GOLD EXEMPLARS FROM LEARNING LOOPS]\n"
+        "Use the formal rigor and derivation structure demonstrated in these verified proofs as reference:\n"
+        + "\n\n".join(blocks)
+        + "\n[END EVOLVED MEMORY]\n"
+    )
+    return section, previews
+
+
 def solve_inquiry(
     question: str,
     reasoning_type: str = "auto",
     domain: str = "general",
     model: str = "mind-reasoner:latest",
-    ollama_url: str = "http://127.0.0.1:11434"
+    ollama_url: Optional[str] = None,
+    use_evolved_memory: bool = True,
 ) -> Dict[str, Any]:
     """
     Executes a complete reasoning inquiry:
     1. Modality selection / classification
-    2. Prompt construction with formal method constraints
-    3. LLM invocation via Ollama
-    4. Structured parsing of reasoning trace, internal thought, and verified answer.
+    2. Live in-context retrieval from memory/evolutionary_exemplars.json (if enabled)
+    3. Prompt construction with formal method constraints
+    4. LLM invocation via Ollama (using selected/evolved model, falling back to base model if missing)
+    5. Structured parsing of reasoning trace, internal thought, and verified answer.
     """
     t0 = time.time()
+
+    llm_cfg = get_llm_config()
+    resolved_url = (ollama_url or llm_cfg.get("ollama_base_url") or DEFAULT_OLLAMA_URL).rstrip("/")
+    if "://localhost" in resolved_url:
+        resolved_url = resolved_url.replace("://localhost", "://127.0.0.1")
+
+    fallback_base = llm_cfg.get("model") or DEFAULT_OLLAMA_MODEL
+    if not fallback_base or fallback_base == "simulated-sat":
+        fallback_base = DEFAULT_OLLAMA_MODEL
+
+    requested_model = (model or "mind-reasoner:latest").strip()
+    active_model = requested_model
+    fell_back_to_base = False
+
+    manifest = load_manifest()
+    active_generation = manifest.get("current_generation", "Mind-Gen-0")
 
     # Determine reasoning modality
     if not reasoning_type or reasoning_type.lower() == "auto":
@@ -174,15 +257,21 @@ def solve_inquiry(
         detected_type = reasoning_type.lower().replace("-", "_")
         rationale = f"Manually requested modality: {MODALITIES.get(detected_type, {}).get('label', detected_type)}."
 
+    # Retrieve live evolved gold exemplars built by the learning loops
+    evolved_block = ""
+    evolved_previews: List[Dict[str, Any]] = []
+    if use_evolved_memory:
+        evolved_block, evolved_previews = _build_evolved_memory_block(detected_type, domain, max_count=2)
+
     # Retrieve method-specific formal COT instructions
     formal_instruction = get_formal_cot_instruction(detected_type)
 
-    prompt = f"""You are Mind-Reasoner, a formal neuro-symbolic reasoning engine.
+    prompt = f"""You are Mind-Reasoner ({active_generation}), a formal neuro-symbolic reasoning engine.
 Analyze and solve the following inquiry methodically.
 
 Inquiry Domain: {domain}
 Assigned Reasoning Framework: {detected_type.upper()}
-
+{evolved_block}
 Problem Description / Inquiry:
 {question}
 
@@ -191,7 +280,7 @@ Problem Description / Inquiry:
 
     # Dispatch to Ollama
     payload = {
-        "model": model,
+        "model": active_model,
         "prompt": prompt,
         "stream": False,
         "options": {
@@ -205,31 +294,32 @@ Problem Description / Inquiry:
 
     try:
         req = urllib.request.Request(
-            f"{ollama_url.rstrip('/')}/api/generate",
+            f"{resolved_url}/api/generate",
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"}
         )
         with urllib.request.urlopen(req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             raw_response = data.get("response", "")
-    except urllib.error.URLError as e:
-        # Fallback to deepseek-r1:14b if mind-reasoner tag isn't found
-        if model != "deepseek-r1:14b":
+    except (urllib.error.URLError, urllib.error.HTTPError) as e:
+        # Fallback to base Ollama model if requested evolved tag isn't created in Ollama yet
+        if active_model != fallback_base:
             try:
-                payload["model"] = "deepseek-r1:14b"
+                payload["model"] = fallback_base
                 req = urllib.request.Request(
-                    f"{ollama_url.rstrip('/')}/api/generate",
+                    f"{resolved_url}/api/generate",
                     data=json.dumps(payload).encode("utf-8"),
                     headers={"Content-Type": "application/json"}
                 )
                 with urllib.request.urlopen(req, timeout=120) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                     raw_response = data.get("response", "")
-                    model = "deepseek-r1:14b"
+                    active_model = fallback_base
+                    fell_back_to_base = True
             except Exception as e2:
-                error_msg = f"Failed connecting to Ollama: {e2}"
+                error_msg = f"Failed connecting to Ollama ({resolved_url}): {e2}"
         else:
-            error_msg = f"Failed connecting to Ollama: {e}"
+            error_msg = f"Failed connecting to Ollama ({resolved_url}): {e}"
     except Exception as e:
         error_msg = str(e)
 
@@ -239,7 +329,12 @@ Problem Description / Inquiry:
         return {
             "status": "error",
             "error": error_msg,
-            "model": model,
+            "model": active_model,
+            "requested_model": requested_model,
+            "fell_back_to_base": fell_back_to_base,
+            "active_generation": active_generation,
+            "evolved_exemplars_used": len(evolved_previews),
+            "evolved_exemplars_preview": evolved_previews,
             "reasoning_type": detected_type,
             "modality_label": MODALITIES.get(detected_type, {}).get("label", detected_type),
             "rationale": rationale,
@@ -270,7 +365,12 @@ Problem Description / Inquiry:
 
     return {
         "status": "success",
-        "model": model,
+        "model": active_model,
+        "requested_model": requested_model,
+        "fell_back_to_base": fell_back_to_base,
+        "active_generation": active_generation,
+        "evolved_exemplars_used": len(evolved_previews),
+        "evolved_exemplars_preview": evolved_previews,
         "reasoning_type": detected_type,
         "modality_label": MODALITIES.get(detected_type, {}).get("label", detected_type),
         "modality_description": MODALITIES.get(detected_type, {}).get("description", ""),

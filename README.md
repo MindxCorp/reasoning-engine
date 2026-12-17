@@ -199,13 +199,16 @@ The FastAPI + Uvicorn server (`web/server.py`) serves three interconnected web i
 - **Multi-Provider LLM Switcher & Tweaks Modal**: Switch live between **Simulated (SymPy Offline)**, **Ollama (Local/Remote)**, **OpenAI**, **Anthropic Claude**, and **Custom OpenAI-Compatible** endpoints, plus adjust step interval, retries, complexity bounds, and active domains.
 
 ### 2. Interactive Cognitive Chat (`http://127.0.0.1:3080/chat`)
-Powered by `llm/chat_solver.py` and `/api/chat/solve`:
+Powered by `llm/chat_solver.py`, `/api/chat/context`, and `/api/chat/solve`:
+- **Two-Tier Learning-Loop Enhancement:**
+  1. **Immediate In-Context Evolved Memory (Before LoRA Training):** Automatically retrieves up to 2 top verified, high-complexity gold proofs for the detected modality/domain from `memory/evolutionary_exemplars.json` and injects them into the Chat prompt (toggleable via **🧬 Inject Live Evolved Memory** in the sidebar). Every response displays a live provenance badge (`🧬 +2 Evolved Exemplars (Mind-Gen-X)`) so Chat benefits from your learning loops immediately without waiting for weight fine-tuning.
+  2. **Permanent Weight Enhancement (After LoRA Training & Ollama Registration):** Includes a live **Ollama Model Selector** in the sidebar (auto-populated from your local Ollama server via `/api/chat/context`) and a header status pill distinguishing **⭐ Evolved** (`mind-reasoner:latest` or custom exported tags) from **Base** (`deepseek-r1:14b`) models. Once you train a LoRA and export/register your model in Ollama (e.g., via Mission Control's **📦 Export Model → Register in local Ollama** or `ollama create mind-reasoner:latest -f ./Modelfile`), select it in the Chat sidebar—or let Chat auto-select `mind-reasoner:latest`—to run inference directly on your evolved weights.
 - **Epistemic Auto-Detection**: Analyzes natural-language problems and automatically selects the appropriate reasoning modality (or allows manual override across all frameworks).
 - **3-Tier Structured Output**:
-  1. **Modality & Rationale Banner** explaining why the framework was selected.
+  1. **Modality & Rationale Banner** (with model & evolved-memory provenance badges) explaining why the framework was selected.
   2. **Expandable `<think>` Deliberation Trace** showing internal reasoning.
   3. **Numbered `[FORMAL REASONING: <TYPE>]` Derivation** + highlighted **Verified Conclusion**.
-- **Premise Factory Integration & Persistent History**: Includes **🏭 Go to Premise Factory** navigation buttons (header + sidebar), automatically hydrates premises sent from Premise Factory with `symbolic_logic` pre-selected, preserves conversation history across page switches, and provides a **🔄 Reset Chat** button to start fresh.
+- **Premise Factory Integration & Persistent History**: Includes **🏭 Go to Premise Factory** navigation buttons (header + sidebar), automatically hydrates premises sent from Premise Factory with `symbolic_logic` pre-selected, preserves conversation history, selected Ollama model, and memory toggle across page switches, and provides a **🔄 Reset Chat** button to start fresh.
 - **1-Click Test Scenarios** for Counterfactuals, Diagnostic Abduction, Symbolic Logic, Teleo-Abduction, and Ethical Deduction.
 
 ### 3. Premise Factory (`http://127.0.0.1:3080/premise-factory`)
